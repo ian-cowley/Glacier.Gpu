@@ -1,0 +1,186 @@
+# Glacier.Gpu User Manual
+
+## Contents
+
+1. [Requirements & Installation](#1-requirements--installation)
+2. [Hardware Discovery (`GpuEngineFactory`)](#2-hardware-discovery-gpuenginefactory)
+3. [NVIDIA CUDA, Ring Buffer & CUDA Graphs](#3-nvidia-cuda-ring-buffer--cuda-graphs)
+4. [AMD HIP Unified Memory (`AmdRdnaEngine`)](#4-amd-hip-unified-memory-amdrdnaengine)
+5. [Direct3D 12 Compute & DirectML](#5-direct3d-12-compute--directml)
+6. [Vulkan 1.3 Compute (`VulkanEngine`)](#6-vulkan-13-compute-vulkanengine)
+7. [Heterogeneous Co-Execution & Kernel Compilation](#7-heterogeneous-co-execution--kernel-compilation)
+8. [Troubleshooting & Building](#8-troubleshooting--building)
+
+---
+
+## 1. Requirements & Installation
+
+```bash
+dotnet add package Glacier.Gpu
+```
+
+- **Target framework:** `.NET 10` (`net10.0`), `<IsAotCompatible>true</IsAotCompatible>`, `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`.
+- **Drivers:** Uses OS display drivers (`nvcuda.dll` / `libcuda.so.1`, `amdhip64.dll`, `d3d12.dll`, `vulkan-1.dll`). No external CUDA Toolkit or ROCm SDK install is required; `NativeDriverResolver.EnsureRegistered()` configures cross-platform native library search paths automatically.
+
+---
+
+## 2. Hardware Discovery (`GpuEngineFactory`)
+
+Check hardware availability flags (`HasNvidiaGpu`, `HasAmdGpu`, `HasDirectMl`, `HasIntelGpu`, `HasD3D12`, `HasVulkan`, `HasAmdD3D12`) or instantiate engines automatically:
+
+```csharp
+using Glacier.Gpu.Common;
+using Glacier.Gpu.Factory;
+
+using IGpuEngine engine = GpuEngineFactory.CreateOptimalEngine();
+Console.WriteLine($"Device: {engine.DeviceInfo.DeviceName}");
+Console.WriteLine($"Arch:   {engine.DeviceInfo.Architecture}");
+Console.WriteLine($"Units:  {engine.DeviceInfo.ComputeUnitsOrSms}");
+Console.WriteLine($"VRAM:   {engine.DeviceInfo.TotalMemoryBytes / (1024 * 1024)} MB");
+```
+
+Explicit factory helpers return `null` when a backend is unavailable: `TryCreateNvidiaEngine()`, `TryCreateAmdEngine()`, `TryCreateD3D12Engine(adapterIndex: -1)`, `TryCreateIntelEngine()`, `TryCreateDirectMlEngine(adapterIndex: -1)`, `TryCreateVulkanEngine()`, and `TryCreateHeterogeneousEngine()`.
+
+---
+
+## 3. NVIDIA CUDA, Ring Buffer & CUDA Graphs
+
+### `NvidiaSassEngine` & `GpuBuffer<T>`
+
+```csharp
+using Glacier.Gpu.Common;
+using Glacier.Gpu.Drivers;
+using Glacier.Gpu.Engines;
+
+if (!CuDriver.IsAvailable()) return;
+
+using var nvidia = new NvidiaSassEngine();
+nvidia.Initialize();
+
+using var dA = GpuBuffer<float>.AllocateCuda(1024);
+dA.CopyFromHost(new float[1024]);
+```
+
+### `PersistentRingBuffer` & `GpuWorkTask`
+
+`PersistentRingBuffer` pairs host-pinned `GpuWorkTask` slots (64 bytes each) with atomic turn-lease sequences (`capacity` must be a power of two):
+
+```csharp
+using Glacier.Gpu.Engines;
+using Glacier.Gpu.RingBuffer;
+
+PersistentRingBuffer ring = nvidia.GetOrCreateRingBuffer(threadCount: 1024);
+uint seq = ring.Enqueue(TaskOpCode.VectorAdd, elementCount: 256, bufA, bufB, bufC, scalar: 1.0f);
+ring.SubmitAndWait(TaskOpCode.VectorAdd, elementCount: 256, bufA, bufB, bufC, timeoutMs: 5000);
+ring.Shutdown();
+```
+
+Supported `TaskOpCode` operations include `VectorAdd`, `VectorFma`, and `Shutdown`. Call `ring.Shutdown()` before disposal so the persistent worker exits cleanly.
+
+### Multi-Stream `CudaGraphExecutor`
+
+Capture recurring CUDA kernel sequences once and replay via `cuGraphLaunch`:
+
+```csharp
+using var graph = new CudaGraphExecutor(nvidia);
+
+graph.Execute(stream =>
+{
+    // Launch kernels or fork/join auxiliary streams (ForkStream / JoinStream)
+}, synchronize: true);
+
+// Replay captured graph once device buffer contents are updated
+graph.Replay(synchronize: true);
+```
+
+If graph capture fails on a driver/sequence, `CudaGraphExecutor` sets `IsFallbackActive = true` (`LastCaptureError` populated) and falls back automatically to direct stream execution. Call `Invalidate()` whenever buffer pointers or shapes change.
+
+---
+
+## 4. AMD HIP Unified Memory (`AmdRdnaEngine`)
+
+`AmdRdnaEngine` initializes AMD HIP (`amdhip64.dll`), identifies RDNA generation via `ResolveArchitecture`, allocates host-mapped unified buffers, and measures `hipMemcpy` DMA bandwidth:
+
+```csharp
+using Glacier.Gpu.Common;
+using Glacier.Gpu.Engines;
+
+using var amd = new AmdRdnaEngine();
+amd.Initialize();
+
+using UnifiedMemoryBlock<float> block = amd.AllocateZeroCopy<float>(16_777_216);
+block.Span.Fill(1.25f);
+```
+
+- `AmdRdnaEngine` does **not** launch HIP compute kernels (`TestZeroCopyDirectAccess()` throws `NotSupportedException`); execute compute shaders on AMD hardware through `D3D12ComputeEngine` or `VulkanEngine`.
+
+---
+
+## 5. Direct3D 12 Compute & DirectML
+
+### `D3D12ComputeEngine`
+
+```csharp
+using Glacier.Gpu.Common;
+using Glacier.Gpu.Engines;
+
+using var d3d12 = new D3D12ComputeEngine(adapterIndex: -1);
+d3d12.Initialize();
+
+using UnifiedMemoryBlock<float> zeroCopy = d3d12.AllocateZeroCopy<float>(4096);
+using var devBuf = d3d12.AllocateDeviceBuffer(4096 * sizeof(float));
+d3d12.UploadBuffer<float>(devBuf, zeroCopy.ReadOnlySpan);
+// Dispatch custom shaders via d3d12.DispatchHlsl(...) or d3d12.DispatchPrecompiledShader(...)
+d3d12.DownloadBuffer<float>(devBuf, zeroCopy.Span);
+```
+
+- Inspect WDDM adapters directly via `DirectMlDriver.GetAdapters()` (`DxgiAdapterInfo`) or `DirectMlEngine`.
+- `D3D12ComputeEngine.GetOrCreateRingBuffer` throws `NotSupportedException`; use `DispatchHlsl`, `DispatchPrecompiledShader`, or `MeasureCommandListDispatchLatency` instead.
+
+---
+
+## 6. Vulkan 1.3 Compute (`VulkanEngine`)
+
+```csharp
+using Glacier.Gpu.Engines;
+
+if (!VulkanContext.IsSupported) return;
+
+using var vk = new VulkanEngine(deviceOrdinal: 0);
+vk.Initialize();
+
+Console.WriteLine($"dp4a={vk.SupportsIntegerDotProduct}, PreferStaging={vk.PreferDeviceLocalStaging}");
+
+using VulkanDeviceBuffer devBuf = vk.AllocateDeviceBuffer<float>(hostWeights);
+using VulkanComputePipeline pipe = vk.CreateComputePipeline(spirvBytes, storageBufferCount: 3, pushConstantBytes: 4);
+vk.DispatchCompute(pipe, [devBufA, devBufB, devBufOut], groupCountX: 64);
+vk.Synchronize();
+```
+
+Use `UploadViaStaging` and `DownloadViaStaging` to copy between host memory and pure `DEVICE_LOCAL` buffers through `VulkanContext`'s reusable staging buffer (up to `DefaultMaxStagingBytes = 32 MB`).
+
+---
+
+## 7. Heterogeneous Co-Execution & Kernel Compilation
+
+### `HeterogeneousEngine`
+
+Runs concurrent compute on an initialized `NvidiaSassEngine` alongside `AmdRdnaEngine` (`RunConcurrentWorkload(nvElements, amdSizeMb)`). Throws `PlatformNotSupportedException` during `Initialize()` if either driver is missing.
+
+### Custom PTX & `Glacier.Compute` Bridge
+
+- **`KernelCompiler.CompileOrPreparePtx(ptxCode, targetArch: "sm_89")`:** Locates `ptxas.exe` via `LocatePtxas()` when installed to precompile SASS cubins, or normalizes PTX directives for driver JIT.
+- **`KernelCache.GetOrCompile(arch, name, ptx)`:** Caches compiled modules by architecture and kernel name alongside built-in `KernelSources` (`VectorAddPtx`, `VectorFmaPtx`, `PersistentWorkerPtx`, `ArgmaxReductionPtx`).
+- **`GlacierComputeBridge`:** Exposes `CreatePtxBuilder`, `CreateBytecodeBuilder`, `CreateSpirvEmitter`, `CompileSpirV`, `ValidateSpirV`, `PackagePrecompiledDxbc`, and `CreateSlabAllocator`.
+
+---
+
+## 8. Troubleshooting & Building
+
+- **Windows WDDM TDR resets (`DXGI_ERROR_DEVICE_REMOVED`):** Windows resets display GPUs if a compute dispatch runs continuously past ~2 seconds. Keep dispatches bounded, call `ringBuffer.Shutdown()` before exit, or use a secondary compute-only device.
+- **SpinWait timeouts:** If `PersistentRingBuffer.SubmitAndWait` throws `TimeoutException`, confirm device buffer addresses are valid and `ringBuffer.Shutdown()` has not already stopped the worker.
+
+```bash
+dotnet build Glacier.Gpu.slnx -c Release
+dotnet test Glacier.Gpu.slnx -c Release --no-build
+```

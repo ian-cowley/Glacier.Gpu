@@ -29,6 +29,7 @@ public static unsafe class RealWorldBenchmarks
         Benchmark3_ZeroCopyVsPcieStagingLatency();
         Benchmark4_CudaGraphReplayVsDirectLaunch();
         Benchmark5_VulkanDeviceLocalStagingAndCapabilities();
+        Benchmark6_BareMetalEngineTelemetry();
     }
 
     /// <summary>
@@ -512,6 +513,74 @@ public static unsafe class RealWorldBenchmarks
                 double downGbs = (mb / 1024.0) / (downMs / 1000.0);
                 Console.WriteLine($"      Staging {mb,2} MB (DevLocal={devBuf.IsDeviceLocal}, HostVis={devBuf.IsHostVisible}): Upload={upMs:F2} ms ({upGbs:F2} GB/s) | Download={downMs:F2} ms ({downGbs:F2} GB/s)");
             }
+        }
+        Console.WriteLine();
+    }
+
+    /// <summary>
+    /// Benchmark 6: Measured Bare-Metal Ring Buffer Dispatch, SASS Compute, Zero-Copy APU, and Heterogeneous Co-Execution
+    /// </summary>
+    public static void Benchmark6_BareMetalEngineTelemetry()
+    {
+        Console.ForegroundColor = ConsoleColor.Yellow;
+        Console.WriteLine("--------------------------------------------------------------------------------");
+        Console.WriteLine("BENCHMARK 6: Bare-Metal Dispatch, Compute Saturation & Heterogeneous Overlap");
+        Console.WriteLine("--------------------------------------------------------------------------------");
+        Console.ResetColor();
+
+        using var het = GpuEngineFactory.TryCreateHeterogeneousEngine();
+        using var nvOnly = het == null ? GpuEngineFactory.TryCreateNvidiaEngine() : null;
+        using var amdOnly = het == null && HipDriver.IsAvailable() ? new AmdRdnaEngine() : null;
+        if (amdOnly != null)
+        {
+            try { amdOnly.Initialize(); } catch (Exception ex) { Console.WriteLine($"  AMD HIP init skipped: {ex.Message}"); }
+        }
+
+        NvidiaSassEngine? nv = het?.Nvidia ?? nvOnly;
+        AmdRdnaEngine? amd = het?.Amd ?? (amdOnly is { IsInitialized: true } ? amdOnly : null);
+
+        if (nv is { IsInitialized: true })
+        {
+            double tradUs = nv.MeasureTraditionalLaunchLatency(10_000);
+            var (dispatchUs, roundTripUs, verified, _) = nv.MeasureRingBufferLatency(10_000);
+            var (tflops, fmaMs) = nv.BenchmarkFmaCompute(N: 4_194_304, loopCount: 250);
+            Console.WriteLine($"  [NVIDIA {nv.DeviceInfo.DeviceName}]");
+            Console.WriteLine($"    cuLaunchKernel avg dispatch : {tradUs:F3} us ({1_000_000.0 / tradUs:N0} launches/s)");
+            Console.WriteLine($"    RingBuffer enqueue          : {dispatchUs:F3} us ({1_000_000.0 / dispatchUs:N0} tasks/s, {tradUs / dispatchUs:F1}x faster)");
+            Console.WriteLine($"    RingBuffer round-trip       : {roundTripUs:F3} us (verified={verified})");
+            Console.WriteLine($"    FP32 FMA SASS throughput    : {tflops:F2} TFLOPS ({fmaMs:F2} ms)");
+        }
+        else
+        {
+            Console.WriteLine("  [NVIDIA CUDA] Driver not available. Skipping.");
+        }
+
+        if (amd is { IsInitialized: true })
+        {
+            var (bwGbs, bwMs) = amd.BenchmarkUnifiedBandwidth(sizeMb: 256);
+            Console.WriteLine($"  [AMD HIP {amd.DeviceInfo.DeviceName}]");
+            Console.WriteLine($"    HIP D2D mapped DMA (256 MB) : {bwGbs:F2} GB/s ({bwMs:F2} ms)");
+        }
+        else
+        {
+            Console.WriteLine("  [AMD HIP] Driver not available. Skipping.");
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            using var d3d12 = GpuEngineFactory.TryCreateD3D12Engine();
+            if (d3d12 is { IsInitialized: true })
+            {
+                var (dispUs, rtUs, ok, sample) = d3d12.MeasureCommandListDispatchLatency(iterations: 200, elementCount: 256);
+                Console.WriteLine($"  [D3D12 Compute: {d3d12.DeviceInfo.DeviceName}]");
+                Console.WriteLine($"    Command-list dispatch       : {dispUs:F2} us | Round-trip: {rtUs:F2} us (verified={ok}, val={sample:F1})");
+            }
+        }
+
+        if (het is { IsInitialized: true })
+        {
+            var (nvTflops, amdBw, totalMs) = het.RunConcurrentWorkload(nvElements: 2_097_152, amdSizeMb: 128);
+            Console.WriteLine($"  [Heterogeneous Overlap]       : {totalMs:F2} ms total | NVIDIA {nvTflops:F2} TFLOPS + AMD HIP {amdBw:F2} GB/s");
         }
         Console.WriteLine();
     }
