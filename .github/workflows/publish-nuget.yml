@@ -4,7 +4,14 @@ on:
   push:
     branches: [master, main]
     tags: ['v*']
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -20,12 +27,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Setup .NET 10
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
+
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Packages.props', '**/Directory.Build.props', '**/nuget.config') }}
+          restore-keys: |
+            ${{ runner.os }}-nuget-
 
       - name: Setup NuGet sources
         run: |
@@ -36,13 +51,17 @@ jobs:
             --store-password-in-clear-text
 
       - name: Restore dependencies
-        run: dotnet restore Glacier.Gpu.slnx
+        run: |
+          dotnet restore src/Glacier.Gpu/Glacier.Gpu.csproj
+          dotnet restore tests/Glacier.Gpu.Tests/Glacier.Gpu.Tests.csproj
 
       - name: Build
-        run: dotnet build Glacier.Gpu.slnx --configuration Release --no-restore
+        run: |
+          dotnet build src/Glacier.Gpu/Glacier.Gpu.csproj --configuration Release --no-restore
+          dotnet build tests/Glacier.Gpu.Tests/Glacier.Gpu.Tests.csproj --configuration Release --no-restore
 
-      - name: Run tests
-        run: dotnet test tests/Glacier.Gpu.Tests/Glacier.Gpu.Tests.csproj --configuration Release --no-restore --no-build --blame-hang --blame-hang-dump-type none --blame-hang-timeout 60s
+      - name: Run tests (Cursory Non-GPU)
+        run: dotnet test tests/Glacier.Gpu.Tests/Glacier.Gpu.Tests.csproj --configuration Release --no-build --filter "Hardware!=Gpu" --blame-hang --blame-hang-dump-type none --blame-hang-timeout 60s --logger "console;verbosity=minimal"
 
       - name: Pack Glacier.Gpu
         run: dotnet pack src/Glacier.Gpu/Glacier.Gpu.csproj --configuration Release --no-build --output packages

@@ -56,6 +56,7 @@ public static unsafe partial class VulkanDriver
     public const uint VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x00000001;
     public const uint VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x00000002;
     public const uint VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x00000004;
+    public const uint VK_MEMORY_PROPERTY_HOST_CACHED_BIT = 0x00000008;
     public const uint VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD = 0x00000080;
     public const uint VK_MEMORY_HEAP_DEVICE_LOCAL_BIT = 0x00000001;
     public const int VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO = 18;

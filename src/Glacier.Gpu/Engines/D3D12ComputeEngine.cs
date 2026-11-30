@@ -642,8 +642,16 @@ public sealed unsafe class D3D12ComputeEngine : IGpuEngine
 
         if (_fence.CompletedValue < _fenceValue)
         {
-            _fence.SetEventOnCompletion(_fenceValue, _fenceEvent);
-            _fenceEvent.WaitOne();
+            for (int s = 0; s < 64 && _fence.CompletedValue < _fenceValue; s++)
+            {
+                System.Threading.Thread.SpinWait(8);
+            }
+
+            if (_fence.CompletedValue < _fenceValue)
+            {
+                _fence.SetEventOnCompletion(_fenceValue, _fenceEvent);
+                _fenceEvent.WaitOne();
+            }
         }
     }
 

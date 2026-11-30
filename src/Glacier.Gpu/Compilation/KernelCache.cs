@@ -4,6 +4,7 @@
 // </copyright>
 
 using System;
+using System.Buffers;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -17,6 +18,8 @@ namespace Glacier.Gpu.Compilation;
 /// </summary>
 public static class KernelCache
 {
+    private static readonly SearchValues<char> DisallowedPathChars = SearchValues.Create(['/', '\\', ':', '\0']);
+    private static readonly SearchValues<char> InvalidFileChars = SearchValues.Create(Path.GetInvalidFileNameChars());
     private static readonly string CacheBaseDir = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Glacier",
@@ -107,13 +110,12 @@ public static class KernelCache
 
         if (value == "." ||
             value.Contains("..", StringComparison.Ordinal) ||
-            value.IndexOfAny(['/', '\\', ':', '\0']) >= 0)
+            value.IndexOfAny(DisallowedPathChars) >= 0)
         {
             throw new ArgumentException($"Invalid path characters in '{value}'.", paramName);
         }
 
-        char[] invalidChars = Path.GetInvalidFileNameChars();
-        if (value.IndexOfAny(invalidChars) >= 0)
+        if (value.IndexOfAny(InvalidFileChars) >= 0)
         {
             throw new ArgumentException($"Invalid filename characters in '{value}'.", paramName);
         }

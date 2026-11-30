@@ -120,6 +120,7 @@ public sealed unsafe class VulkanContext : IDisposable
     private bool _fenceInFlight;
     private IntPtr _stagingBuffer;
     private IntPtr _stagingMemory;
+    private IntPtr _stagingMappedPtr;
     private ulong _stagingSize;
     private VulkanDriver.VkPhysicalDeviceMemoryProperties _memProps;
     private bool _disposed;
@@ -856,9 +857,15 @@ public sealed unsafe class VulkanContext : IDisposable
     private void EnsureStagingBufferLocked(ulong bytes)
     {
         ulong wantStaging = Math.Min(bytes, DefaultMaxStagingBytes);
-        if (_stagingBuffer != IntPtr.Zero && _stagingSize >= wantStaging)
+        if (_stagingBuffer != IntPtr.Zero && _stagingSize >= wantStaging && _stagingMappedPtr != IntPtr.Zero)
         {
             return;
+        }
+
+        if (_stagingMappedPtr != IntPtr.Zero && _stagingMemory != IntPtr.Zero)
+        {
+            VulkanDriver.UnmapMemory(_device, _stagingMemory);
+            _stagingMappedPtr = IntPtr.Zero;
         }
 
         if (_stagingBuffer != IntPtr.Zero)
@@ -871,13 +878,27 @@ public sealed unsafe class VulkanContext : IDisposable
 
         ulong allocStaging = Math.Max(wantStaging, DefaultMinStagingBytes);
         const uint hostCoherent = VulkanDriver.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VulkanDriver.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const uint hostCachedCoherent = hostCoherent | VulkanDriver.VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
         CreateBufferPreferred(
             allocStaging,
             VulkanDriver.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VulkanDriver.VK_BUFFER_USAGE_TRANSFER_DST_BIT,
             out _stagingBuffer,
             out _stagingMemory,
+            (hostCachedCoherent, VulkanDriver.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+            (hostCachedCoherent, 0u),
             (hostCoherent, VulkanDriver.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
             (hostCoherent, 0u));
+
+        int mapRes = VulkanDriver.MapMemory(_device, _stagingMemory, 0, allocStaging, 0, out IntPtr mappedPtr);
+        if (mapRes != VulkanDriver.VK_SUCCESS || mappedPtr == IntPtr.Zero)
+        {
+            DestroyBuffer(_stagingBuffer, _stagingMemory);
+            _stagingBuffer = IntPtr.Zero;
+            _stagingMemory = IntPtr.Zero;
+            throw new InvalidOperationException($"vkMapMemory(staging) failed: code {mapRes}");
+        }
+
+        _stagingMappedPtr = mappedPtr;
         _stagingSize = allocStaging;
     }
 
@@ -904,7 +925,7 @@ public sealed unsafe class VulkanContext : IDisposable
             while (remaining > 0)
             {
                 ulong chunk = Math.Min(remaining, _stagingSize);
-                CopyToBuffer(_stagingMemory, (IntPtr)(srcPtr + offset), chunk);
+                Buffer.MemoryCopy(srcPtr + offset, (void*)_stagingMappedPtr, chunk, chunk);
 
                 lock (_queueLock)
                 {
@@ -991,7 +1012,7 @@ public sealed unsafe class VulkanContext : IDisposable
                     SubmitAndWaitQueueLocked(cb, "staging download");
                 }
 
-                CopyFromBuffer((IntPtr)(dstPtr + offset), _stagingMemory, chunk);
+                Buffer.MemoryCopy((void*)_stagingMappedPtr, dstPtr + offset, chunk, chunk);
 
                 offset += chunk;
                 remaining -= chunk;
@@ -1058,10 +1079,16 @@ public sealed unsafe class VulkanContext : IDisposable
                 if (_device != IntPtr.Zero)
                 {
                     VulkanDriver.DeviceWaitIdle(_device);
+                    if (_stagingMappedPtr != IntPtr.Zero && _stagingMemory != IntPtr.Zero)
+                    {
+                        VulkanDriver.UnmapMemory(_device, _stagingMemory);
+                        _stagingMappedPtr = IntPtr.Zero;
+                    }
                     DestroyBuffer(_stagingBuffer, _stagingMemory);
                 }
                 _stagingBuffer = IntPtr.Zero;
                 _stagingMemory = IntPtr.Zero;
+                _stagingMappedPtr = IntPtr.Zero;
                 _stagingSize = 0;
             }
         }
@@ -1154,7 +1181,6 @@ public sealed unsafe class VulkanContext : IDisposable
             _fenceInFlight = false;
         }
 
-        VulkanDriver.Check(VulkanDriver.ResetFences(_device, 1, ref _queueFence), $"vkResetFences({operationName})");
         var submit = new VulkanDriver.VkSubmitInfo
         {
             sType = VulkanDriver.VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -1163,18 +1189,12 @@ public sealed unsafe class VulkanContext : IDisposable
         };
 
         _fenceInFlight = true;
-        try
-        {
-            VulkanDriver.Check(VulkanDriver.QueueSubmit(_computeQueue, 1, ref submit, _queueFence), $"vkQueueSubmit({operationName})");
-            VulkanDriver.Check(
-                VulkanDriver.WaitForFences(_device, 1, ref _queueFence, VulkanDriver.VK_TRUE, ulong.MaxValue),
-                $"vkWaitForFences({operationName})");
-            VulkanDriver.Check(VulkanDriver.ResetFences(_device, 1, ref _queueFence), $"vkResetFences({operationName})");
-        }
-        finally
-        {
-            _fenceInFlight = false;
-        }
+        VulkanDriver.Check(VulkanDriver.QueueSubmit(_computeQueue, 1, ref submit, _queueFence), $"vkQueueSubmit({operationName})");
+        VulkanDriver.Check(
+            VulkanDriver.WaitForFences(_device, 1, ref _queueFence, VulkanDriver.VK_TRUE, ulong.MaxValue),
+            $"vkWaitForFences({operationName})");
+        VulkanDriver.Check(VulkanDriver.ResetFences(_device, 1, ref _queueFence), $"vkResetFences({operationName})");
+        _fenceInFlight = false;
     }
 
     public void Synchronize()

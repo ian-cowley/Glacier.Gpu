@@ -70,9 +70,9 @@ public sealed unsafe class PersistentRingBuffer : IDisposable
             throw new NotSupportedException($"TaskOpCode.{opCode} is not implemented by the persistent GPU worker kernel.");
         }
 
-        // Poison-free CAS reservation: verify slot turn readiness and completion BEFORE advancing _sequenceCounter
+        // Poison-free CAS reservation: avoid reading high-resolution timers on the uncontended fast path.
         var spinner = new SpinWait();
-        long startTicks = Stopwatch.GetTimestamp();
+        long deadlineTicks = 0;
         long prevSeq;
         long seq;
         int slot;
@@ -97,8 +97,13 @@ public sealed unsafe class PersistentRingBuffer : IDisposable
             }
             else
             {
+                if (deadlineTicks == 0)
+                {
+                    deadlineTicks = Stopwatch.GetTimestamp() + (long)(timeoutMs * (Stopwatch.Frequency / 1000.0));
+                }
+
                 spinner.SpinOnce();
-                if (Stopwatch.GetElapsedTime(startTicks).TotalMilliseconds > timeoutMs)
+                if (Stopwatch.GetTimestamp() > deadlineTicks)
                 {
                     throw new TimeoutException($"Persistent ring buffer saturated: slot {slot} was not freed within {timeoutMs}ms.");
                 }
@@ -138,12 +143,18 @@ public sealed unsafe class PersistentRingBuffer : IDisposable
         GpuWorkTask* task = &_tasks[slot];
 
         var spinner = new SpinWait();
-        long startTicks = Stopwatch.GetTimestamp();
+        long deadlineTicks = 0;
+        int spins = 0;
 
         while (Volatile.Read(ref task->Status) == 0 && Volatile.Read(ref task->TaskId) == id)
         {
+            if (deadlineTicks == 0)
+            {
+                deadlineTicks = Stopwatch.GetTimestamp() + (long)(timeoutMs * (Stopwatch.Frequency / 1000.0));
+            }
+
             spinner.SpinOnce();
-            if (Stopwatch.GetElapsedTime(startTicks).TotalMilliseconds > timeoutMs)
+            if ((++spins & 15) == 0 && Stopwatch.GetTimestamp() > deadlineTicks)
             {
                 throw new TimeoutException(
                     $"PersistentRingBuffer task {id} (slot {slot}, op {opCode}) timed out after {timeoutMs}ms waiting for GPU completion.");

@@ -62,13 +62,13 @@ Measured with `dotnet run --project benchmarks/Glacier.Gpu.Benchmarks/Glacier.Gp
 
 | Benchmark | Hardware | Measured Result |
 | :--- | :--- | :--- |
-| **CUDA Graph 16-Kernel Replay** | RTX 4060 Laptop (`sm_89`) | **28.75 us/batch** vs `162.30 us` direct (`5.64x` faster) |
-| **SASS FP32 FMA Kernel** | RTX 4060 Laptop (`sm_89`) | **13.72 TFLOPS** (`1.22 ms`) |
-| **Ring Buffer Enqueue vs `cuLaunchKernel`** | RTX 4060 Laptop (`sm_89`) | **1.336 us** (`748.6K/s`) vs `10.442 us` (`7.8x` faster enqueue) |
-| **D3D12 Wave32 vs Wave64 GEMV (`1000x2048`)** | AMD Radeon 890M | **84.1 us** Wave32 vs `92.0 us` Wave64 (`+8.6%`) |
-| **D3D12 Command-List Round-Trip** | AMD Radeon 890M | **10.65 us** dispatch / **84.70 us** round-trip |
-| **Vulkan `DEVICE_LOCAL` Staging Upload (`36 MB`)** | RTX 4060 / Radeon 890M | **6.29 GB/s** (`5.59 ms`) / **12.46 GB/s** (`2.82 ms`) |
-| **Heterogeneous Concurrent Execution** | RTX 4060 + Radeon 890M | **126.81 ms** total (`13.34 TFLOPS` + `37.20 GB/s`) |
+| **CUDA Graph 16-Kernel Replay** | RTX 4060 Laptop (`sm_89`) | **32.71 us/batch** vs `173.24 us` direct (`5.30x` faster, `40 B` alloc) |
+| **SASS FP32 FMA Kernel** | RTX 4060 Laptop (`sm_89`) | **13.71 TFLOPS** (`1.22 ms`) |
+| **Ring Buffer Enqueue vs `cuLaunchKernel`** | RTX 4060 Laptop (`sm_89`) | **1.242 us** (`805.0K/s`) vs `11.981 us` (`9.6x` faster enqueue) |
+| **D3D12 Wave32 vs Wave64 GEMV (`1000x2048`)** | AMD Radeon 890M | **96.9 us** Wave32 vs `110.1 us` Wave64 (`+12.0%`, `1.14x`) |
+| **D3D12 Command-List Round-Trip** | AMD Radeon 890M | **7.48 us** dispatch / **76.40 us** round-trip |
+| **Vulkan `DEVICE_LOCAL` Persistent Staging (`36 MB`)** | RTX 4060 / Radeon 890M | Upload **8.47 / 12.89 GB/s** \| Download **8.30 / 13.33 GB/s** (`HOST_CACHED`) |
+| **Heterogeneous Concurrent Execution** | RTX 4060 + Radeon 890M | **128.65 ms** total (`13.43 TFLOPS` + `36.58 GB/s`) |
 
 See [docs/benchmarks.md](docs/benchmarks.md) for all adapter metrics and `DispatchBenchmarks`.
 

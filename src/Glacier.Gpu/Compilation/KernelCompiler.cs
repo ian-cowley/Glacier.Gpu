@@ -25,7 +25,11 @@ public static class KernelCompiler
         "ptxas.exe"
     };
 
-    public static string? LocatePtxas()
+    private static readonly Lazy<string?> CachedPtxasPath = new(LocatePtxasUncached);
+
+    public static string? LocatePtxas() => CachedPtxasPath.Value;
+
+    private static string? LocatePtxasUncached()
     {
         foreach (var path in PossiblePtxasPaths)
         {
