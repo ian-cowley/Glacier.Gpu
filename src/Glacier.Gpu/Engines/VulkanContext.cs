@@ -21,6 +21,7 @@ public sealed unsafe class VulkanDeviceBuffer : IDisposable
     public IntPtr BufferHandle => _buffer;
     public IntPtr MemoryHandle => _memory;
     public ulong SizeBytes { get; }
+    public ulong DeviceAddress { get; }
     public bool IsHostVisible { get; }
     public bool IsDeviceLocal { get; }
     public bool IsDisposed => _disposed;
@@ -31,7 +32,8 @@ public sealed unsafe class VulkanDeviceBuffer : IDisposable
         IntPtr memory,
         ulong sizeBytes,
         bool isHostVisible,
-        bool isDeviceLocal)
+        bool isDeviceLocal,
+        ulong deviceAddress = 0)
     {
         _owner = owner;
         _buffer = buffer;
@@ -39,6 +41,7 @@ public sealed unsafe class VulkanDeviceBuffer : IDisposable
         SizeBytes = sizeBytes;
         IsHostVisible = isHostVisible;
         IsDeviceLocal = isDeviceLocal;
+        DeviceAddress = deviceAddress;
     }
 
     /// <summary>
@@ -116,6 +119,7 @@ public sealed unsafe class VulkanContext : IDisposable
     private uint _computeQueueIndex;
     private IntPtr _commandPool;
     private IntPtr _commandBuffer;
+    private IntPtr _pipelineCache;
     private IntPtr _queueFence;
     private bool _fenceInFlight;
     private IntPtr _stagingBuffer;
@@ -123,6 +127,7 @@ public sealed unsafe class VulkanContext : IDisposable
     private IntPtr _stagingMappedPtr;
     private ulong _stagingSize;
     private VulkanDriver.VkPhysicalDeviceMemoryProperties _memProps;
+    private delegate* unmanaged[Stdcall]<IntPtr, VulkanDriver.VkBufferDeviceAddressInfo*, ulong> _pfnGetBufferDeviceAddress;
     private bool _disposed;
 
     public string DeviceName { get; }
@@ -135,6 +140,19 @@ public sealed unsafe class VulkanContext : IDisposable
     public ulong MaxHostVisibleDeviceLocalHeapBytes { get; }
     public int DeviceOrdinal { get; }
     public bool HasCooperativeMatrix { get; }
+    public bool HasCooperativeMatrixF16 { get; }
+    public bool HasCooperativeMatrixI8 { get; }
+    public bool SupportsFloat16 { get; }
+    public bool SupportsInt8 { get; }
+    public uint SubgroupSize { get; }
+    public uint MinSubgroupSize { get; }
+    public uint MaxSubgroupSize { get; }
+    public bool SupportsSubgroupShuffle { get; }
+    public bool SupportsRequiredSubgroupSize32 { get; }
+    public bool SupportsBufferDeviceAddress { get; }
+    public uint MaxPushConstantsSize { get; }
+    public uint MaxStorageBufferRange { get; }
+    public IntPtr PipelineCacheHandle => _pipelineCache;
 
     /// <summary>
     /// True on discrete GPUs where pure <c>DEVICE_LOCAL</c> VRAM (e.g., 8–24 GB GDDR6) is much larger than
@@ -360,6 +378,8 @@ public sealed unsafe class VulkanContext : IDisposable
             VendorId = props.vendorID;
             PhysicalDeviceType = props.deviceType;
             ApiVersion = props.apiVersion;
+            MaxPushConstantsSize = props.limits.maxPushConstantsSize;
+            MaxStorageBufferRange = props.limits.maxStorageBufferRange;
 
             VulkanDriver.GetPhysicalDeviceMemoryProperties(_physicalDevice, out _memProps);
             ulong deviceLocalMem = 0;
@@ -401,28 +421,187 @@ public sealed unsafe class VulkanContext : IDisposable
             PreferDeviceLocalStaging = maxDeviceLocalHeap > 0 &&
                                        (maxDeviceLocalHostVisibleHeap == 0 || (maxDeviceLocalHeap / 2) > maxDeviceLocalHostVisibleHeap);
 
-            // 2b. Probe Vulkan 1.3 / VK_KHR_shader_integer_dot_product and VK_KHR_cooperative_matrix safely
-            bool isVulkan13OrHigher = ApiVersion >= VulkanDriver.MakeVersion(1, 3, 0);
-            bool hasDotProductExt = false;
-            bool hasCoopMatrixExt = false;
-            ProbeDeviceExtensions(_physicalDevice, out hasDotProductExt, out hasCoopMatrixExt);
+            // 2b. Probe Vulkan 1.1–1.3 Subgroup / Wave32, BDA, integer dot product, FP16/INT8, and cooperative matrix safely
+            uint vk11 = VulkanDriver.MakeVersion(1, 1, 0);
+            uint vk12 = VulkanDriver.MakeVersion(1, 2, 0);
+            uint vk13 = VulkanDriver.MakeVersion(1, 3, 0);
+            bool isVulkan11OrHigher = InstanceApiVersion >= vk11 && ApiVersion >= vk11;
+            bool isVulkan12OrHigher = InstanceApiVersion >= vk12 && ApiVersion >= vk12;
+            bool isVulkan13OrHigher = InstanceApiVersion >= vk13 && ApiVersion >= vk13;
 
-            bool dotProductSupported = false;
-            bool coopMatrixSupported = false;
-            if (InstanceApiVersion >= VulkanDriver.MakeVersion(1, 1, 0) &&
-                ApiVersion >= VulkanDriver.MakeVersion(1, 1, 0))
+            ProbeDeviceExtensions(
+                _physicalDevice,
+                out bool hasDotProductExt,
+                out bool hasCoopMatrixExt,
+                out bool hasBdaExt,
+                out bool hasSgCtrlExt,
+                out bool hasF16I8Ext,
+                out bool has16BitStorageExt);
+
+            uint subgroupSize = 32;
+            uint minSubgroupSize = 32;
+            uint maxSubgroupSize = 64;
+            bool supportsSubgroupShuffle = false;
+            bool canReqSg32Prop = false;
+
+            if (isVulkan11OrHigher)
             {
-                if (isVulkan13OrHigher || hasDotProductExt)
+                try
                 {
-                    dotProductSupported = QueryIntegerDotProductSupport(_physicalDevice);
+                    bool querySgCtrlProps = isVulkan13OrHigher || hasSgCtrlExt;
+                    var sgCtrlProps = new VulkanDriver.VkPhysicalDeviceSubgroupSizeControlProperties
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES,
+                        pNext = IntPtr.Zero
+                    };
+                    var sgProps = new VulkanDriver.VkPhysicalDeviceSubgroupProperties
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES,
+                        pNext = querySgCtrlProps ? new IntPtr(&sgCtrlProps) : IntPtr.Zero
+                    };
+                    var props2 = new VulkanDriver.VkPhysicalDeviceProperties2
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+                        pNext = new IntPtr(&sgProps)
+                    };
+                    VulkanDriver.GetPhysicalDeviceProperties2(_physicalDevice, ref props2);
+
+                    if (sgProps.subgroupSize > 0)
+                    {
+                        subgroupSize = sgProps.subgroupSize;
+                        minSubgroupSize = sgProps.subgroupSize;
+                        maxSubgroupSize = sgProps.subgroupSize;
+                    }
+
+                    const uint requiredSgOps = VulkanDriver.VK_SUBGROUP_FEATURE_BASIC_BIT | VulkanDriver.VK_SUBGROUP_FEATURE_SHUFFLE_BIT;
+                    supportsSubgroupShuffle =
+                        (sgProps.supportedStages & VulkanDriver.VK_SHADER_STAGE_COMPUTE_BIT) != 0 &&
+                        (sgProps.supportedOperations & requiredSgOps) == requiredSgOps &&
+                        sgProps.subgroupSize >= 1 &&
+                        sgProps.subgroupSize <= 128 &&
+                        (sgProps.subgroupSize & (sgProps.subgroupSize - 1)) == 0;
+
+                    if (querySgCtrlProps && sgCtrlProps.maxSubgroupSize > 0)
+                    {
+                        minSubgroupSize = sgCtrlProps.minSubgroupSize;
+                        maxSubgroupSize = sgCtrlProps.maxSubgroupSize;
+                        canReqSg32Prop =
+                            (sgCtrlProps.requiredSubgroupSizeStages & VulkanDriver.VK_SHADER_STAGE_COMPUTE_BIT) != 0 &&
+                            sgCtrlProps.minSubgroupSize <= 32 &&
+                            sgCtrlProps.maxSubgroupSize >= 32;
+                    }
                 }
-                if (hasCoopMatrixExt)
+                catch
                 {
-                    coopMatrixSupported = QueryCooperativeMatrixSupport(_physicalDevice);
+                    supportsSubgroupShuffle = false;
+                    canReqSg32Prop = false;
                 }
             }
 
-            HasCooperativeMatrix = coopMatrixSupported;
+            SubgroupSize = subgroupSize;
+            MinSubgroupSize = minSubgroupSize;
+            MaxSubgroupSize = maxSubgroupSize;
+            SupportsSubgroupShuffle = supportsSubgroupShuffle;
+
+            bool dotProductSupported = false;
+            bool coopMatrixSupported = false;
+            bool coopMatrixF16Supported = false;
+            bool coopMatrixI8Supported = false;
+            bool bdaSupported = false;
+            bool sgCtrlSupported = false;
+            bool float16Supported = false;
+            bool int8Supported = false;
+            bool storage16Supported = false;
+            bool int64Supported = false;
+            bool int16Supported = false;
+
+            if (isVulkan11OrHigher)
+            {
+                try
+                {
+                    var cmFeat = new VulkanDriver.VkPhysicalDeviceCooperativeMatrixFeaturesKHR
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
+                        pNext = IntPtr.Zero
+                    };
+                    IntPtr chain = hasCoopMatrixExt ? new IntPtr(&cmFeat) : IntPtr.Zero;
+
+                    var f16Feat = new VulkanDriver.VkPhysicalDeviceShaderFloat16Int8Features
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+                        pNext = chain
+                    };
+                    if (isVulkan12OrHigher || hasF16I8Ext) chain = new IntPtr(&f16Feat);
+
+                    var st16Feat = new VulkanDriver.VkPhysicalDevice16BitStorageFeatures
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+                        pNext = chain
+                    };
+                    if (isVulkan11OrHigher || has16BitStorageExt) chain = new IntPtr(&st16Feat);
+
+                    var dotFeat = new VulkanDriver.VkPhysicalDeviceShaderIntegerDotProductFeatures
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES,
+                        pNext = chain
+                    };
+                    if (isVulkan13OrHigher || hasDotProductExt) chain = new IntPtr(&dotFeat);
+
+                    var sgCtrlFeat = new VulkanDriver.VkPhysicalDeviceSubgroupSizeControlFeatures
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+                        pNext = chain
+                    };
+                    if (isVulkan13OrHigher || hasSgCtrlExt) chain = new IntPtr(&sgCtrlFeat);
+
+                    var bdaFeat = new VulkanDriver.VkPhysicalDeviceBufferDeviceAddressFeatures
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
+                        pNext = chain
+                    };
+                    if (isVulkan12OrHigher || hasBdaExt) chain = new IntPtr(&bdaFeat);
+
+                    var feat2 = new VulkanDriver.VkPhysicalDeviceFeatures2
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                        pNext = chain
+                    };
+                    VulkanDriver.GetPhysicalDeviceFeatures2(_physicalDevice, ref feat2);
+
+                    int64Supported = feat2.features[40] != 0; // shaderInt64
+                    int16Supported = feat2.features[41] != 0; // shaderInt16
+                    bdaSupported = (isVulkan12OrHigher || hasBdaExt) && bdaFeat.bufferDeviceAddress != 0;
+                    sgCtrlSupported = (isVulkan13OrHigher || hasSgCtrlExt) && canReqSg32Prop && sgCtrlFeat.subgroupSizeControl != 0 && sgCtrlFeat.computeFullSubgroups != 0;
+                    dotProductSupported = (isVulkan13OrHigher || hasDotProductExt) && dotFeat.shaderIntegerDotProduct != 0;
+                    storage16Supported = st16Feat.storageBuffer16BitAccess != 0;
+                    float16Supported = (isVulkan12OrHigher || hasF16I8Ext) && f16Feat.shaderFloat16 != 0 && storage16Supported;
+                    int8Supported = (isVulkan12OrHigher || hasF16I8Ext) && f16Feat.shaderInt8 != 0;
+                    coopMatrixSupported = hasCoopMatrixExt && cmFeat.cooperativeMatrix != 0;
+
+                    if (coopMatrixSupported)
+                    {
+                        QueryCooperativeMatrixProperties(
+                            _instance,
+                            _physicalDevice,
+                            out coopMatrixF16Supported,
+                            out coopMatrixI8Supported);
+                    }
+                }
+                catch
+                {
+                    dotProductSupported = false;
+                    coopMatrixSupported = false;
+                    coopMatrixF16Supported = false;
+                    coopMatrixI8Supported = false;
+                    bdaSupported = false;
+                    sgCtrlSupported = false;
+                    float16Supported = false;
+                    int8Supported = false;
+                    storage16Supported = false;
+                    int64Supported = false;
+                    int16Supported = false;
+                }
+            }
 
             // 3. Find Compute Queue Family
             uint qfCount = 0;
@@ -445,7 +624,7 @@ public sealed unsafe class VulkanContext : IDisposable
 
             _computeQueueIndex = (uint)computeIndex;
 
-            // 4. Create Logical Device with Compute Queue (enabling shaderIntegerDotProduct when supported, with safe fallback)
+            // 4. Create Logical Device with Compute Queue (enabling BDA, Wave32 SubgroupSizeControl, dp4a, FP16/INT8, CoopMatrix with safe fallback)
             float priority = 1.0f;
             var queueInfo = new VulkanDriver.VkDeviceQueueCreateInfo
             {
@@ -455,68 +634,159 @@ public sealed unsafe class VulkanContext : IDisposable
                 pQueuePriorities = new IntPtr(&priority)
             };
 
-            var devInfo = new VulkanDriver.VkDeviceCreateInfo
-            {
-                sType = VulkanDriver.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-                queueCreateInfoCount = 1,
-                pQueueCreateInfos = new IntPtr(&queueInfo)
-            };
-
             int devRes = -1;
-            if (dotProductSupported)
+            if (isVulkan11OrHigher)
             {
-                var enableDotFeatures = new VulkanDriver.VkPhysicalDeviceShaderIntegerDotProductFeatures
+                var enCm = new VulkanDriver.VkPhysicalDeviceCooperativeMatrixFeaturesKHR
+                {
+                    sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
+                    pNext = IntPtr.Zero,
+                    cooperativeMatrix = 1
+                };
+                var enF16 = new VulkanDriver.VkPhysicalDeviceShaderFloat16Int8Features
+                {
+                    sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES,
+                    pNext = IntPtr.Zero,
+                    shaderFloat16 = float16Supported ? 1u : 0u,
+                    shaderInt8 = int8Supported ? 1u : 0u
+                };
+                var enSt16 = new VulkanDriver.VkPhysicalDevice16BitStorageFeatures
+                {
+                    sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+                    pNext = IntPtr.Zero,
+                    storageBuffer16BitAccess = storage16Supported ? 1u : 0u
+                };
+                var enDot = new VulkanDriver.VkPhysicalDeviceShaderIntegerDotProductFeatures
                 {
                     sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES,
                     pNext = IntPtr.Zero,
                     shaderIntegerDotProduct = 1
                 };
-                devInfo.pNext = new IntPtr(&enableDotFeatures);
+                var enSgCtrl = new VulkanDriver.VkPhysicalDeviceSubgroupSizeControlFeatures
+                {
+                    sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+                    pNext = IntPtr.Zero,
+                    subgroupSizeControl = 1,
+                    computeFullSubgroups = 1
+                };
+                var enBda = new VulkanDriver.VkPhysicalDeviceBufferDeviceAddressFeatures
+                {
+                    sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
+                    pNext = IntPtr.Zero,
+                    bufferDeviceAddress = 1
+                };
+                var enFeat2 = new VulkanDriver.VkPhysicalDeviceFeatures2
+                {
+                    sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                    pNext = IntPtr.Zero
+                };
+                if (int64Supported) enFeat2.features[40] = 1;
+                if (int16Supported) enFeat2.features[41] = 1;
 
-                if (!isVulkan13OrHigher && hasDotProductExt)
+                bool useCm = coopMatrixSupported;
+                bool useBda = bdaSupported;
+                bool useSgCtrl = sgCtrlSupported;
+                bool useDot = dotProductSupported;
+                bool useF16I8 = float16Supported || int8Supported;
+                bool useSt16 = storage16Supported;
+
+                devRes = CreateLogicalDeviceWithFeatures(
+                    _physicalDevice,
+                    &queueInfo,
+                    &enFeat2,
+                    &enCm,
+                    &enF16,
+                    &enSt16,
+                    &enDot,
+                    &enSgCtrl,
+                    &enBda,
+                    isVulkan11OrHigher,
+                    isVulkan12OrHigher,
+                    isVulkan13OrHigher,
+                    hasBdaExt,
+                    hasSgCtrlExt,
+                    hasDotProductExt,
+                    hasF16I8Ext,
+                    has16BitStorageExt,
+                    useCm, useBda, useSgCtrl, useDot, useF16I8, useSt16,
+                    out _device);
+
+                if ((devRes != VulkanDriver.VK_SUCCESS || _device == IntPtr.Zero) && coopMatrixSupported)
                 {
-                    IntPtr extNamePtr = Marshal.StringToHGlobalAnsi(VulkanDriver.VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME);
-                    try
-                    {
-                        IntPtr* ppExts = stackalloc IntPtr[1];
-                        ppExts[0] = extNamePtr;
-                        devInfo.enabledExtensionCount = 1;
-                        devInfo.ppEnabledExtensionNames = new IntPtr(ppExts);
-                        devRes = VulkanDriver.CreateDevice(_physicalDevice, ref devInfo, IntPtr.Zero, out _device);
-                    }
-                    finally
-                    {
-                        Marshal.FreeHGlobal(extNamePtr);
-                    }
+                    coopMatrixSupported = false;
+                    coopMatrixF16Supported = false;
+                    coopMatrixI8Supported = false;
+                    devRes = CreateLogicalDeviceWithFeatures(
+                        _physicalDevice, &queueInfo, &enFeat2, &enCm, &enF16, &enSt16, &enDot, &enSgCtrl, &enBda,
+                        isVulkan11OrHigher, isVulkan12OrHigher, isVulkan13OrHigher,
+                        hasBdaExt, hasSgCtrlExt, hasDotProductExt, hasF16I8Ext, has16BitStorageExt,
+                        false, bdaSupported, sgCtrlSupported, dotProductSupported, float16Supported || int8Supported, storage16Supported,
+                        out _device);
                 }
-                else
+
+                if ((devRes != VulkanDriver.VK_SUCCESS || _device == IntPtr.Zero) && (bdaSupported || sgCtrlSupported))
                 {
-                    devRes = VulkanDriver.CreateDevice(_physicalDevice, ref devInfo, IntPtr.Zero, out _device);
+                    bdaSupported = false;
+                    sgCtrlSupported = false;
+                    devRes = CreateLogicalDeviceWithFeatures(
+                        _physicalDevice, &queueInfo, &enFeat2, &enCm, &enF16, &enSt16, &enDot, &enSgCtrl, &enBda,
+                        isVulkan11OrHigher, isVulkan12OrHigher, isVulkan13OrHigher,
+                        hasBdaExt, hasSgCtrlExt, hasDotProductExt, hasF16I8Ext, has16BitStorageExt,
+                        false, false, false, dotProductSupported, false, false,
+                        out _device);
                 }
 
                 if (devRes != VulkanDriver.VK_SUCCESS || _device == IntPtr.Zero)
                 {
-                    // Safe fallback: retry logical device creation without integer dot product feature
                     dotProductSupported = false;
-                    devInfo.pNext = IntPtr.Zero;
-                    devInfo.enabledExtensionCount = 0;
-                    devInfo.ppEnabledExtensionNames = IntPtr.Zero;
-                    devRes = VulkanDriver.CreateDevice(_physicalDevice, ref devInfo, IntPtr.Zero, out _device);
+                    float16Supported = false;
+                    int8Supported = false;
+                    storage16Supported = false;
+                    var basicInfo = new VulkanDriver.VkDeviceCreateInfo
+                    {
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                        queueCreateInfoCount = 1,
+                        pQueueCreateInfos = new IntPtr(&queueInfo)
+                    };
+                    devRes = VulkanDriver.CreateDevice(_physicalDevice, ref basicInfo, IntPtr.Zero, out _device);
                 }
             }
             else
             {
-                devRes = VulkanDriver.CreateDevice(_physicalDevice, ref devInfo, IntPtr.Zero, out _device);
+                var basicInfo = new VulkanDriver.VkDeviceCreateInfo
+                {
+                    sType = VulkanDriver.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                    queueCreateInfoCount = 1,
+                    pQueueCreateInfos = new IntPtr(&queueInfo)
+                };
+                devRes = VulkanDriver.CreateDevice(_physicalDevice, ref basicInfo, IntPtr.Zero, out _device);
             }
 
             SupportsIntegerDotProduct = dotProductSupported;
+            HasCooperativeMatrix = coopMatrixSupported;
+            HasCooperativeMatrixF16 = coopMatrixSupported && coopMatrixF16Supported && float16Supported;
+            HasCooperativeMatrixI8 = coopMatrixSupported && coopMatrixI8Supported && int8Supported;
+            SupportsFloat16 = float16Supported;
+            SupportsInt8 = int8Supported;
+            SupportsRequiredSubgroupSize32 = sgCtrlSupported;
+            SupportsBufferDeviceAddress = bdaSupported;
 
             if (devRes != VulkanDriver.VK_SUCCESS || _device == IntPtr.Zero)
                 throw new InvalidOperationException($"Failed to create Vulkan logical device on {DeviceName}: code {devRes}");
 
+            if (SupportsBufferDeviceAddress)
+            {
+                IntPtr pBda = VulkanDriver.GetDeviceProcAddr(_device, "vkGetBufferDeviceAddress");
+                if (pBda == IntPtr.Zero)
+                    pBda = VulkanDriver.GetDeviceProcAddr(_device, "vkGetBufferDeviceAddressKHR");
+                _pfnGetBufferDeviceAddress = (delegate* unmanaged[Stdcall]<IntPtr, VulkanDriver.VkBufferDeviceAddressInfo*, ulong>)pBda;
+                if (_pfnGetBufferDeviceAddress == null)
+                    SupportsBufferDeviceAddress = false;
+            }
+
             VulkanDriver.GetDeviceQueue(_device, _computeQueueIndex, 0, out _computeQueue);
 
-            // 5. Create Compute Command Pool
+            // 5. Create Compute Command Pool & Pipeline Cache
             var poolInfo = new VulkanDriver.VkCommandPoolCreateInfo
             {
                 sType = VulkanDriver.VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -527,6 +797,15 @@ public sealed unsafe class VulkanContext : IDisposable
             int poolRes = VulkanDriver.CreateCommandPool(_device, ref poolInfo, IntPtr.Zero, out _commandPool);
             if (poolRes != VulkanDriver.VK_SUCCESS)
                 throw new InvalidOperationException($"Failed to create Vulkan command pool: code {poolRes}");
+
+            var cacheInfo = new VulkanDriver.VkPipelineCacheCreateInfo
+            {
+                sType = VulkanDriver.VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO
+            };
+            if (VulkanDriver.CreatePipelineCache(_device, ref cacheInfo, IntPtr.Zero, out _pipelineCache) != VulkanDriver.VK_SUCCESS)
+            {
+                _pipelineCache = IntPtr.Zero;
+            }
 
             // 6. Allocate Primary Command Buffer
             var allocInfo = new VulkanDriver.VkCommandBufferAllocateInfo
@@ -561,10 +840,86 @@ public sealed unsafe class VulkanContext : IDisposable
         }
     }
 
-    private static void ProbeDeviceExtensions(IntPtr physicalDevice, out bool hasDotProductExt, out bool hasCoopMatrixExt)
+    private static int CreateLogicalDeviceWithFeatures(
+        IntPtr physicalDevice,
+        VulkanDriver.VkDeviceQueueCreateInfo* queueInfo,
+        VulkanDriver.VkPhysicalDeviceFeatures2* enFeat2,
+        VulkanDriver.VkPhysicalDeviceCooperativeMatrixFeaturesKHR* enCm,
+        VulkanDriver.VkPhysicalDeviceShaderFloat16Int8Features* enF16,
+        VulkanDriver.VkPhysicalDevice16BitStorageFeatures* enSt16,
+        VulkanDriver.VkPhysicalDeviceShaderIntegerDotProductFeatures* enDot,
+        VulkanDriver.VkPhysicalDeviceSubgroupSizeControlFeatures* enSgCtrl,
+        VulkanDriver.VkPhysicalDeviceBufferDeviceAddressFeatures* enBda,
+        bool isVulkan11OrHigher,
+        bool isVulkan12OrHigher,
+        bool isVulkan13OrHigher,
+        bool hasBdaExt,
+        bool hasSgCtrlExt,
+        bool hasDotProductExt,
+        bool hasF16I8Ext,
+        bool has16BitStorageExt,
+        bool useCm,
+        bool useBda,
+        bool useSgCtrl,
+        bool useDot,
+        bool useF16I8,
+        bool useSt16,
+        out IntPtr device)
+    {
+        IntPtr tail = IntPtr.Zero;
+        if (useCm) { enCm->pNext = tail; tail = (IntPtr)enCm; }
+        if (useF16I8) { enF16->pNext = tail; tail = (IntPtr)enF16; }
+        if (useSt16) { enSt16->pNext = tail; tail = (IntPtr)enSt16; }
+        if (useDot) { enDot->pNext = tail; tail = (IntPtr)enDot; }
+        if (useSgCtrl) { enSgCtrl->pNext = tail; tail = (IntPtr)enSgCtrl; }
+        if (useBda) { enBda->pNext = tail; tail = (IntPtr)enBda; }
+        enFeat2->pNext = tail;
+
+        var extList = new List<IntPtr>(6);
+        try
+        {
+            if (useCm) extList.Add(Marshal.StringToHGlobalAnsi(VulkanDriver.VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME));
+            if (useBda && !isVulkan12OrHigher && hasBdaExt) extList.Add(Marshal.StringToHGlobalAnsi(VulkanDriver.VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME));
+            if (useSgCtrl && !isVulkan13OrHigher && hasSgCtrlExt) extList.Add(Marshal.StringToHGlobalAnsi(VulkanDriver.VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME));
+            if (useDot && !isVulkan13OrHigher && hasDotProductExt) extList.Add(Marshal.StringToHGlobalAnsi(VulkanDriver.VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME));
+            if (useF16I8 && !isVulkan12OrHigher && hasF16I8Ext) extList.Add(Marshal.StringToHGlobalAnsi(VulkanDriver.VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME));
+            if (useSt16 && !isVulkan11OrHigher && has16BitStorageExt) extList.Add(Marshal.StringToHGlobalAnsi(VulkanDriver.VK_KHR_16BIT_STORAGE_EXTENSION_NAME));
+
+            IntPtr* ppExts = stackalloc IntPtr[6];
+            for (int i = 0; i < extList.Count; i++) ppExts[i] = extList[i];
+
+            var devInfo = new VulkanDriver.VkDeviceCreateInfo
+            {
+                sType = VulkanDriver.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+                pNext = (IntPtr)enFeat2,
+                queueCreateInfoCount = 1,
+                pQueueCreateInfos = (IntPtr)queueInfo,
+                enabledExtensionCount = (uint)extList.Count,
+                ppEnabledExtensionNames = extList.Count > 0 ? (IntPtr)ppExts : IntPtr.Zero
+            };
+            return VulkanDriver.CreateDevice(physicalDevice, ref devInfo, IntPtr.Zero, out device);
+        }
+        finally
+        {
+            foreach (IntPtr ptr in extList) Marshal.FreeHGlobal(ptr);
+        }
+    }
+
+    private static void ProbeDeviceExtensions(
+        IntPtr physicalDevice,
+        out bool hasDotProductExt,
+        out bool hasCoopMatrixExt,
+        out bool hasBdaExt,
+        out bool hasSgCtrlExt,
+        out bool hasF16I8Ext,
+        out bool has16BitStorageExt)
     {
         hasDotProductExt = false;
         hasCoopMatrixExt = false;
+        hasBdaExt = false;
+        hasSgCtrlExt = false;
+        hasF16I8Ext = false;
+        has16BitStorageExt = false;
         try
         {
             uint extCount = 0;
@@ -579,68 +934,77 @@ public sealed unsafe class VulkanContext : IDisposable
             {
                 string extName = exts[i].GetExtensionName();
                 if (string.Equals(extName, VulkanDriver.VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME, StringComparison.Ordinal))
-                {
                     hasDotProductExt = true;
-                }
                 else if (string.Equals(extName, VulkanDriver.VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME, StringComparison.Ordinal))
-                {
                     hasCoopMatrixExt = true;
-                }
+                else if (string.Equals(extName, VulkanDriver.VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME, StringComparison.Ordinal))
+                    hasBdaExt = true;
+                else if (string.Equals(extName, VulkanDriver.VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME, StringComparison.Ordinal))
+                    hasSgCtrlExt = true;
+                else if (string.Equals(extName, VulkanDriver.VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, StringComparison.Ordinal))
+                    hasF16I8Ext = true;
+                else if (string.Equals(extName, VulkanDriver.VK_KHR_16BIT_STORAGE_EXTENSION_NAME, StringComparison.Ordinal))
+                    has16BitStorageExt = true;
             }
         }
         catch
         {
             hasDotProductExt = false;
             hasCoopMatrixExt = false;
+            hasBdaExt = false;
+            hasSgCtrlExt = false;
+            hasF16I8Ext = false;
+            has16BitStorageExt = false;
         }
     }
 
-    private static bool QueryIntegerDotProductSupport(IntPtr physicalDevice)
+    private static void QueryCooperativeMatrixProperties(
+        IntPtr instance,
+        IntPtr physicalDevice,
+        out bool hasF16,
+        out bool hasI8)
     {
+        hasF16 = false;
+        hasI8 = false;
         try
         {
-            var dotFeatures = new VulkanDriver.VkPhysicalDeviceShaderIntegerDotProductFeatures
-            {
-                sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES,
-                pNext = IntPtr.Zero,
-                shaderIntegerDotProduct = 0
-            };
-            var features2 = new VulkanDriver.VkPhysicalDeviceFeatures2
-            {
-                sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-                pNext = new IntPtr(&dotFeatures)
-            };
-            VulkanDriver.GetPhysicalDeviceFeatures2(physicalDevice, ref features2);
-            return dotFeatures.shaderIntegerDotProduct != 0;
-        }
-        catch
-        {
-            return false;
-        }
-    }
+            IntPtr pGetCm = VulkanDriver.GetInstanceProcAddr(instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+            if (pGetCm == IntPtr.Zero) return;
 
-    private static bool QueryCooperativeMatrixSupport(IntPtr physicalDevice)
-    {
-        try
-        {
-            var coopFeatures = new VulkanDriver.VkPhysicalDeviceCooperativeMatrixFeaturesKHR
+            var getCm = (delegate* unmanaged[Stdcall]<IntPtr, uint*, VulkanDriver.VkCooperativeMatrixPropertiesKHR*, int>)pGetCm;
+            uint cmCnt = 0;
+            if (getCm(physicalDevice, &cmCnt, null) != VulkanDriver.VK_SUCCESS || cmCnt == 0) return;
+
+            var cmProps = new VulkanDriver.VkCooperativeMatrixPropertiesKHR[cmCnt];
+            for (int i = 0; i < cmProps.Length; i++)
+                cmProps[i].sType = VulkanDriver.VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
+
+            fixed (VulkanDriver.VkCooperativeMatrixPropertiesKHR* pCm = cmProps)
             {
-                sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
-                pNext = IntPtr.Zero,
-                cooperativeMatrix = 0,
-                cooperativeMatrixRobustBufferAccess = 0
-            };
-            var features2 = new VulkanDriver.VkPhysicalDeviceFeatures2
-            {
-                sType = VulkanDriver.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-                pNext = new IntPtr(&coopFeatures)
-            };
-            VulkanDriver.GetPhysicalDeviceFeatures2(physicalDevice, ref features2);
-            return coopFeatures.cooperativeMatrix != 0;
+                if (getCm(physicalDevice, &cmCnt, pCm) != VulkanDriver.VK_SUCCESS) return;
+                for (uint i = 0; i < cmCnt; i++)
+                {
+                    if (pCm[i].scope == VulkanDriver.VK_SCOPE_SUBGROUP_KHR &&
+                        pCm[i].MSize == 16 && pCm[i].NSize == 16 && pCm[i].KSize == 16)
+                    {
+                        if (pCm[i].AType == VulkanDriver.VK_COMPONENT_TYPE_FLOAT16_KHR &&
+                            pCm[i].BType == VulkanDriver.VK_COMPONENT_TYPE_FLOAT16_KHR)
+                        {
+                            hasF16 = true;
+                        }
+                        if (pCm[i].AType == VulkanDriver.VK_COMPONENT_TYPE_SINT8_KHR &&
+                            pCm[i].BType == VulkanDriver.VK_COMPONENT_TYPE_SINT8_KHR)
+                        {
+                            hasI8 = true;
+                        }
+                    }
+                }
+            }
         }
         catch
         {
-            return false;
+            hasF16 = false;
+            hasI8 = false;
         }
     }
 
@@ -731,9 +1095,18 @@ public sealed unsafe class VulkanContext : IDisposable
             testedMask |= bit;
             matchedAny = true;
 
+            var allocFlags = new VulkanDriver.VkMemoryAllocateFlagsInfo
+            {
+                sType = VulkanDriver.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+                pNext = IntPtr.Zero,
+                flags = VulkanDriver.VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT
+            };
+            bool useBdaFlags = SupportsBufferDeviceAddress && (usage & VulkanDriver.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0;
+
             var allocInfo = new VulkanDriver.VkMemoryAllocateInfo
             {
                 sType = VulkanDriver.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                pNext = useBdaFlags ? new IntPtr(&allocFlags) : IntPtr.Zero,
                 allocationSize = memReqs.size,
                 memoryTypeIndex = memTypeIndex
             };
@@ -798,6 +1171,25 @@ public sealed unsafe class VulkanContext : IDisposable
     }
 
     /// <summary>
+    /// Queries the 64-bit GPU device address of a buffer allocated with <c>VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT</c>.
+    /// Returns <c>0</c> if <see cref="SupportsBufferDeviceAddress"/> is false or the buffer handle is zero.
+    /// </summary>
+    public ulong GetBufferDeviceAddress(IntPtr buffer)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!SupportsBufferDeviceAddress || buffer == IntPtr.Zero || _pfnGetBufferDeviceAddress == null)
+            return 0UL;
+
+        var info = new VulkanDriver.VkBufferDeviceAddressInfo
+        {
+            sType = VulkanDriver.VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+            pNext = IntPtr.Zero,
+            buffer = buffer
+        };
+        return _pfnGetBufferDeviceAddress(_device, &info);
+    }
+
+    /// <summary>
     /// Allocates an optimal compute buffer wrapped in a disposable <see cref="VulkanDeviceBuffer"/> handle.
     /// </summary>
     public VulkanDeviceBuffer AllocateDeviceBufferHandle(
@@ -806,7 +1198,8 @@ public sealed unsafe class VulkanContext : IDisposable
     {
         ulong allocBytes = Math.Max(size, 16UL);
         AllocateDeviceBuffer(allocBytes, out IntPtr buf, out IntPtr mem, out bool isHostVisible, out bool isDeviceLocal, usage);
-        return new VulkanDeviceBuffer(this, buf, mem, allocBytes, isHostVisible, isDeviceLocal);
+        ulong bda = SupportsBufferDeviceAddress ? GetBufferDeviceAddress(buf) : 0UL;
+        return new VulkanDeviceBuffer(this, buf, mem, allocBytes, isHostVisible, isDeviceLocal, bda);
     }
 
     private void AllocateDeviceBuffer(
@@ -823,6 +1216,10 @@ public sealed unsafe class VulkanContext : IDisposable
         const uint deviceLocalHostCoherent = VulkanDriver.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | hostCoherent;
         ulong allocBytes = Math.Max(size, 16UL);
         uint fullUsage = usage | VulkanDriver.VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VulkanDriver.VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        if (SupportsBufferDeviceAddress)
+        {
+            fullUsage |= VulkanDriver.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VulkanDriver.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+        }
 
         uint selectedFlags;
         if (PreferDeviceLocalStaging)
@@ -852,6 +1249,95 @@ public sealed unsafe class VulkanContext : IDisposable
 
         isHostVisible = (selectedFlags & VulkanDriver.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
         isDeviceLocal = (selectedFlags & VulkanDriver.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+    }
+
+    internal void AllocateMegaSlab(
+        ulong sizeBytes,
+        bool preferHostMapped,
+        bool hostCached,
+        out IntPtr buffer,
+        out IntPtr memory,
+        out IntPtr mappedPtr,
+        out ulong deviceAddress,
+        out bool isHostVisible,
+        out bool isDeviceLocal)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        const uint hostCoherent = VulkanDriver.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VulkanDriver.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const uint deviceLocalHostCoherent = VulkanDriver.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | hostCoherent;
+
+        uint usage = VulkanDriver.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                     VulkanDriver.VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                     VulkanDriver.VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                     VulkanDriver.VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+        if (SupportsBufferDeviceAddress)
+            usage |= VulkanDriver.VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+
+        uint selectedFlags;
+        if (!preferHostMapped && PreferDeviceLocalStaging)
+        {
+            CreateBufferPreferred(
+                sizeBytes,
+                usage,
+                out buffer,
+                out memory,
+                out selectedFlags,
+                (VulkanDriver.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VulkanDriver.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT),
+                (VulkanDriver.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0u),
+                (hostCoherent, 0u));
+        }
+        else if (hostCached)
+        {
+            CreateBufferPreferred(
+                sizeBytes,
+                usage,
+                out buffer,
+                out memory,
+                out selectedFlags,
+                (deviceLocalHostCoherent | VulkanDriver.VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0u),
+                (hostCoherent | VulkanDriver.VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0u),
+                (deviceLocalHostCoherent, 0u),
+                (hostCoherent, 0u));
+        }
+        else
+        {
+            CreateBufferPreferred(
+                sizeBytes,
+                usage,
+                out buffer,
+                out memory,
+                out selectedFlags,
+                (deviceLocalHostCoherent, VulkanDriver.VK_MEMORY_PROPERTY_DEVICE_UNCACHED_BIT_AMD),
+                (deviceLocalHostCoherent, 0u),
+                (hostCoherent, 0u));
+        }
+
+        isHostVisible = (selectedFlags & VulkanDriver.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
+        isDeviceLocal = (selectedFlags & VulkanDriver.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+        mappedPtr = IntPtr.Zero;
+
+        if (isHostVisible)
+        {
+            int mapRes = VulkanDriver.MapMemory(_device, memory, 0, VulkanDriver.VK_WHOLE_SIZE, 0, out IntPtr pMapped);
+            if (mapRes != VulkanDriver.VK_SUCCESS || pMapped == IntPtr.Zero)
+            {
+                DestroyBuffer(buffer, memory);
+                throw new InvalidOperationException($"vkMapMemory(mega-slab) failed: code {mapRes}");
+            }
+            mappedPtr = pMapped;
+        }
+
+        deviceAddress = SupportsBufferDeviceAddress ? GetBufferDeviceAddress(buffer) : 0UL;
+    }
+
+    internal void DestroyMappedBuffer(IntPtr buffer, IntPtr memory, IntPtr mappedPtr)
+    {
+        if (_device == IntPtr.Zero) return;
+        if (mappedPtr != IntPtr.Zero && memory != IntPtr.Zero)
+        {
+            VulkanDriver.UnmapMemory(_device, memory);
+        }
+        DestroyBuffer(buffer, memory);
     }
 
     private void EnsureStagingBufferLocked(ulong bytes)
@@ -1189,11 +1675,12 @@ public sealed unsafe class VulkanContext : IDisposable
         };
 
         _fenceInFlight = true;
-        VulkanDriver.Check(VulkanDriver.QueueSubmit(_computeQueue, 1, ref submit, _queueFence), $"vkQueueSubmit({operationName})");
+        VulkanDriver.Check(VulkanDriver.QueueSubmit(_computeQueue, 1, ref submit, _queueFence), "vkQueueSubmit", operationName);
         VulkanDriver.Check(
             VulkanDriver.WaitForFences(_device, 1, ref _queueFence, VulkanDriver.VK_TRUE, ulong.MaxValue),
-            $"vkWaitForFences({operationName})");
-        VulkanDriver.Check(VulkanDriver.ResetFences(_device, 1, ref _queueFence), $"vkResetFences({operationName})");
+            "vkWaitForFences",
+            operationName);
+        VulkanDriver.Check(VulkanDriver.ResetFences(_device, 1, ref _queueFence), "vkResetFences", operationName);
         _fenceInFlight = false;
     }
 
@@ -1224,6 +1711,113 @@ public sealed unsafe class VulkanContext : IDisposable
         }
     }
 
+    internal IntPtr AllocateCommandBuffer()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_queueLock)
+        {
+            var allocInfo = new VulkanDriver.VkCommandBufferAllocateInfo
+            {
+                sType = VulkanDriver.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                commandPool = _commandPool,
+                level = 0,
+                commandBufferCount = 1
+            };
+            IntPtr cb = IntPtr.Zero;
+            VulkanDriver.Check(VulkanDriver.AllocateCommandBuffers(_device, ref allocInfo, &cb), "vkAllocateCommandBuffers");
+            return cb;
+        }
+    }
+
+    internal void FreeCommandBuffer(IntPtr commandBuffer)
+    {
+        if (_disposed || _device == IntPtr.Zero || _commandPool == IntPtr.Zero || commandBuffer == IntPtr.Zero) return;
+        lock (_queueLock)
+        {
+            VulkanDriver.FreeCommandBuffers(_device, _commandPool, 1, &commandBuffer);
+        }
+    }
+
+    internal void SubmitCommandBufferWithFence(IntPtr commandBuffer, IntPtr fence, string operationName)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        lock (_queueLock)
+        {
+            VulkanDriver.Check(VulkanDriver.ResetFences(_device, 1, ref fence), "vkResetFences", operationName);
+            var submit = new VulkanDriver.VkSubmitInfo
+            {
+                sType = VulkanDriver.VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                commandBufferCount = 1,
+                pCommandBuffers = (IntPtr)(&commandBuffer)
+            };
+            VulkanDriver.Check(VulkanDriver.QueueSubmit(_computeQueue, 1, ref submit, fence), "vkQueueSubmit", operationName);
+            VulkanDriver.Check(VulkanDriver.WaitForFences(_device, 1, ref fence, VulkanDriver.VK_TRUE, ulong.MaxValue), "vkWaitForFences", operationName);
+        }
+    }
+
+    internal void DispatchBdaAndWait(
+        IntPtr pipeline,
+        IntPtr pipelineLayout,
+        IntPtr pushData,
+        uint pushBytes,
+        uint gx,
+        uint gy,
+        uint gz,
+        bool insertHostReadBarrier)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        lock (_queueLock)
+        {
+            IntPtr cb = _commandBuffer;
+            VulkanDriver.Check(VulkanDriver.ResetCommandBuffer(cb, 0), "vkResetCommandBuffer(bda)");
+            var begin = new VulkanDriver.VkCommandBufferBeginInfo
+            {
+                sType = VulkanDriver.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                flags = VulkanDriver.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+            };
+            VulkanDriver.Check(VulkanDriver.BeginCommandBuffer(cb, ref begin), "vkBeginCommandBuffer(bda)");
+
+            VulkanDriver.CmdBindPipeline(cb, VulkanDriver.VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+            if (pushData != IntPtr.Zero && pushBytes > 0)
+            {
+                VulkanDriver.CmdPushConstants(
+                    cb,
+                    pipelineLayout,
+                    VulkanDriver.VK_SHADER_STAGE_COMPUTE_BIT,
+                    0,
+                    pushBytes,
+                    pushData);
+            }
+
+            VulkanDriver.CmdDispatch(cb, gx, gy, gz);
+
+            if (insertHostReadBarrier)
+            {
+                var barrier = new VulkanDriver.VkMemoryBarrier
+                {
+                    sType = VulkanDriver.VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                    srcAccessMask = VulkanDriver.VK_ACCESS_SHADER_WRITE_BIT,
+                    dstAccessMask = VulkanDriver.VK_ACCESS_TRANSFER_READ_BIT | VulkanDriver.VK_ACCESS_HOST_READ_BIT
+                };
+                VulkanDriver.CmdPipelineBarrier(
+                    cb,
+                    VulkanDriver.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                    VulkanDriver.VK_PIPELINE_STAGE_TRANSFER_BIT | VulkanDriver.VK_PIPELINE_STAGE_HOST_BIT,
+                    0,
+                    1,
+                    &barrier,
+                    0,
+                    IntPtr.Zero,
+                    0,
+                    IntPtr.Zero);
+            }
+
+            VulkanDriver.Check(VulkanDriver.EndCommandBuffer(cb), "vkEndCommandBuffer(bda)");
+            SubmitAndWaitQueueLocked(cb, "bda compute");
+        }
+    }
+
     public void Dispose()
     {
         if (!_disposed)
@@ -1236,6 +1830,11 @@ public sealed unsafe class VulkanContext : IDisposable
                 {
                     VulkanDriver.DestroyFence(_device, _queueFence, IntPtr.Zero);
                     _queueFence = IntPtr.Zero;
+                }
+                if (_pipelineCache != IntPtr.Zero)
+                {
+                    VulkanDriver.DestroyPipelineCache(_device, _pipelineCache, IntPtr.Zero);
+                    _pipelineCache = IntPtr.Zero;
                 }
                 if (_commandPool != IntPtr.Zero)
                 {

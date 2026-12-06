@@ -36,12 +36,38 @@ public static unsafe partial class VulkanDriver
     public const int VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO = 42;
     public const int VK_STRUCTURE_TYPE_MEMORY_BARRIER = 46;
     public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 = 1000059000;
+    public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 = 1000059001;
+    public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES = 1000094000;
+    public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES = 1000083000;
+    public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES = 1000082000;
+    public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES = 1000225000;
+    public const int VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO = 1000225001;
+    public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES = 1000225002;
+    public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES = 1000257000;
+    public const int VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO = 1000244001;
+    public const int VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO = 1000060000;
+    public const int VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO = 17;
     public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES = 1000280000;
     public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES_KHR = 1000280000;
     public const int VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR = 1000506000;
+    public const int VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR = 1000506002;
 
     public const string VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME = "VK_KHR_shader_integer_dot_product";
     public const string VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME = "VK_KHR_cooperative_matrix";
+    public const string VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME = "VK_KHR_buffer_device_address";
+    public const string VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME = "VK_EXT_subgroup_size_control";
+    public const string VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME = "VK_KHR_shader_float16_int8";
+    public const string VK_KHR_16BIT_STORAGE_EXTENSION_NAME = "VK_KHR_16bit_storage";
+
+    public const uint VK_PIPELINE_SHADER_STAGE_CREATE_ALLOW_VARYING_SUBGROUP_SIZE_BIT = 0x00000001;
+    public const uint VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT = 0x00000002;
+    public const uint VK_SUBGROUP_FEATURE_BASIC_BIT = 0x00000001;
+    public const uint VK_SUBGROUP_FEATURE_SHUFFLE_BIT = 0x00000010;
+    public const int VK_SCOPE_SUBGROUP_KHR = 3;
+    public const int VK_COMPONENT_TYPE_FLOAT16_KHR = 0;
+    public const int VK_COMPONENT_TYPE_FLOAT32_KHR = 1;
+    public const int VK_COMPONENT_TYPE_SINT8_KHR = 3;
+    public const int VK_COMPONENT_TYPE_SINT32_KHR = 5;
 
     public const uint VK_PHYSICAL_DEVICE_TYPE_OTHER = 0;
     public const uint VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU = 1;
@@ -53,6 +79,9 @@ public static unsafe partial class VulkanDriver
     public const uint VK_BUFFER_USAGE_TRANSFER_SRC_BIT = 0x00000001;
     public const uint VK_BUFFER_USAGE_TRANSFER_DST_BIT = 0x00000002;
     public const uint VK_BUFFER_USAGE_STORAGE_BUFFER_BIT = 0x00000020;
+    public const uint VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT = 0x00000100;
+    public const uint VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT = 0x00020000;
+    public const uint VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT = 0x00000002;
     public const uint VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x00000001;
     public const uint VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x00000002;
     public const uint VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x00000004;
@@ -63,15 +92,18 @@ public static unsafe partial class VulkanDriver
     public const int VK_DESCRIPTOR_TYPE_STORAGE_BUFFER = 7;
     public const uint VK_SHADER_STAGE_COMPUTE_BIT = 0x00000020;
     public const int VK_PIPELINE_BIND_POINT_COMPUTE = 1;
+    public const uint VK_ACCESS_INDIRECT_COMMAND_READ_BIT = 0x00000001;
     public const uint VK_ACCESS_SHADER_READ_BIT = 0x00000020;
     public const uint VK_ACCESS_SHADER_WRITE_BIT = 0x00000040;
     public const uint VK_ACCESS_TRANSFER_READ_BIT = 0x00000800;
     public const uint VK_ACCESS_TRANSFER_WRITE_BIT = 0x00001000;
     public const uint VK_ACCESS_HOST_READ_BIT = 0x00002000;
     public const uint VK_ACCESS_HOST_WRITE_BIT = 0x00004000;
+    public const uint VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT = 0x00000002;
     public const uint VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT = 0x00000800;
     public const uint VK_PIPELINE_STAGE_TRANSFER_BIT = 0x00001000;
     public const uint VK_PIPELINE_STAGE_HOST_BIT = 0x00004000;
+    public const uint VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 0x00000001;
     public const uint VK_COMMAND_BUFFER_RESET_RELEASE_RESOURCES_BIT = 1;
     public const ulong VK_WHOLE_SIZE = ~0UL;
 
@@ -162,10 +194,10 @@ public static unsafe partial class VulkanDriver
         public uint maxImageArrayLayers;
         public uint maxTexelBufferElements;
         public uint maxUniformBufferRange;
-        public ulong maxStorageBufferRange;
-        public ulong maxPushConstantsSize;
-        public ulong maxMemoryAllocationCount;
-        public ulong maxSamplerAllocationCount;
+        public uint maxStorageBufferRange;
+        public uint maxPushConstantsSize;
+        public uint maxMemoryAllocationCount;
+        public uint maxSamplerAllocationCount;
         public ulong bufferImageGranularity;
         public ulong sparseAddressSpaceSize;
         public uint maxBoundDescriptorSets;
@@ -518,6 +550,9 @@ public static unsafe partial class VulkanDriver
     [LibraryImport(VulkanLib, EntryPoint = "vkAllocateCommandBuffers")]
     public static partial int AllocateCommandBuffers(IntPtr device, ref VkCommandBufferAllocateInfo pAllocateInfo, IntPtr* pCommandBuffers);
 
+    [LibraryImport(VulkanLib, EntryPoint = "vkFreeCommandBuffers")]
+    public static partial void FreeCommandBuffers(IntPtr device, IntPtr commandPool, uint commandBufferCount, IntPtr* pCommandBuffers);
+
     public static int AllocateCommandBuffers(IntPtr device, ref VkCommandBufferAllocateInfo pAllocateInfo, IntPtr[] pCommandBuffers)
     {
         ArgumentNullException.ThrowIfNull(pCommandBuffers);
@@ -845,6 +880,137 @@ public static unsafe partial class VulkanDriver
         public uint cooperativeMatrixRobustBufferAccess;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkCooperativeMatrixPropertiesKHR
+    {
+        public int sType;
+        public IntPtr pNext;
+        public uint MSize;
+        public uint NSize;
+        public uint KSize;
+        public int AType;
+        public int BType;
+        public int CType;
+        public int ResultType;
+        public uint saturatingAccumulation;
+        public int scope;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkPhysicalDeviceProperties2
+    {
+        public int sType;
+        public IntPtr pNext;
+        public VkPhysicalDeviceProperties properties;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkPhysicalDeviceSubgroupProperties
+    {
+        public int sType;
+        public IntPtr pNext;
+        public uint subgroupSize;
+        public uint supportedStages;
+        public uint supportedOperations;
+        public uint quadOperationsInAllStages;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkPhysicalDeviceSubgroupSizeControlProperties
+    {
+        public int sType;
+        public IntPtr pNext;
+        public uint minSubgroupSize;
+        public uint maxSubgroupSize;
+        public uint maxComputeWorkgroupSubgroups;
+        public uint requiredSubgroupSizeStages;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkPhysicalDeviceSubgroupSizeControlFeatures
+    {
+        public int sType;
+        public IntPtr pNext;
+        public uint subgroupSizeControl;
+        public uint computeFullSubgroups;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkPipelineShaderStageRequiredSubgroupSizeCreateInfo
+    {
+        public int sType;
+        public IntPtr pNext;
+        public uint requiredSubgroupSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkPhysicalDevice16BitStorageFeatures
+    {
+        public int sType;
+        public IntPtr pNext;
+        public uint storageBuffer16BitAccess;
+        public uint uniformAndStorageBuffer16BitAccess;
+        public uint storagePushConstant16;
+        public uint storageInputOutput16;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkPhysicalDeviceShaderFloat16Int8Features
+    {
+        public int sType;
+        public IntPtr pNext;
+        public uint shaderFloat16;
+        public uint shaderInt8;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkPhysicalDeviceBufferDeviceAddressFeatures
+    {
+        public int sType;
+        public IntPtr pNext;
+        public uint bufferDeviceAddress;
+        public uint bufferDeviceAddressCaptureReplay;
+        public uint bufferDeviceAddressMultiDevice;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkMemoryAllocateFlagsInfo
+    {
+        public int sType;
+        public IntPtr pNext;
+        public uint flags;
+        public uint deviceMask;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkBufferDeviceAddressInfo
+    {
+        public int sType;
+        public IntPtr pNext;
+        public IntPtr buffer;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct VkPipelineCacheCreateInfo
+    {
+        public int sType;
+        public IntPtr pNext;
+        public uint flags;
+        public nuint initialDataSize;
+        public IntPtr pInitialData;
+    }
+
+    [LibraryImport(VulkanLib, EntryPoint = "vkGetPhysicalDeviceProperties2")]
+    private static partial void GetPhysicalDeviceProperties2Native(IntPtr physicalDevice, VkPhysicalDeviceProperties2* pProperties);
+
+    public static void GetPhysicalDeviceProperties2(IntPtr physicalDevice, ref VkPhysicalDeviceProperties2 pProperties)
+    {
+        fixed (VkPhysicalDeviceProperties2* ptr = &pProperties)
+        {
+            GetPhysicalDeviceProperties2Native(physicalDevice, ptr);
+        }
+    }
+
     [LibraryImport(VulkanLib, EntryPoint = "vkGetPhysicalDeviceFeatures2")]
     private static partial void GetPhysicalDeviceFeatures2Native(IntPtr physicalDevice, VkPhysicalDeviceFeatures2* pFeatures);
 
@@ -855,6 +1021,21 @@ public static unsafe partial class VulkanDriver
             GetPhysicalDeviceFeatures2Native(physicalDevice, ptr);
         }
     }
+
+    [LibraryImport(VulkanLib, EntryPoint = "vkGetInstanceProcAddr", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial IntPtr GetInstanceProcAddr(IntPtr instance, string pName);
+
+    [LibraryImport(VulkanLib, EntryPoint = "vkGetDeviceProcAddr", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial IntPtr GetDeviceProcAddr(IntPtr device, string pName);
+
+    [LibraryImport(VulkanLib, EntryPoint = "vkCreatePipelineCache")]
+    public static partial int CreatePipelineCache(IntPtr device, ref VkPipelineCacheCreateInfo pCreateInfo, IntPtr pAllocator, out IntPtr pPipelineCache);
+
+    [LibraryImport(VulkanLib, EntryPoint = "vkDestroyPipelineCache")]
+    public static partial void DestroyPipelineCache(IntPtr device, IntPtr pipelineCache, IntPtr pAllocator);
+
+    [LibraryImport(VulkanLib, EntryPoint = "vkCmdDispatchIndirect")]
+    public static partial void CmdDispatchIndirect(IntPtr commandBuffer, IntPtr buffer, ulong offset);
 
     [LibraryImport(VulkanLib, EntryPoint = "vkEnumerateDeviceExtensionProperties")]
     public static partial int EnumerateDeviceExtensionProperties(IntPtr physicalDevice, IntPtr pLayerName, ref uint pPropertyCount, VkExtensionProperties* pProperties);
@@ -912,6 +1093,14 @@ public static unsafe partial class VulkanDriver
         if (res != VK_SUCCESS)
         {
             throw new InvalidOperationException($"Vulkan Error during '{op}': code {res}");
+        }
+    }
+
+    public static void Check(int res, string op, string context)
+    {
+        if (res != VK_SUCCESS)
+        {
+            throw new InvalidOperationException($"Vulkan Error during '{op}({context})': code {res}");
         }
     }
 }

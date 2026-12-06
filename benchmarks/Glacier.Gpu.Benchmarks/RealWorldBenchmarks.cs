@@ -30,6 +30,7 @@ public static unsafe class RealWorldBenchmarks
         Benchmark4_CudaGraphReplayVsDirectLaunch();
         Benchmark5_VulkanDeviceLocalStagingAndCapabilities();
         Benchmark6_BareMetalEngineTelemetry();
+        Benchmark7_VulkanMegaArenaAndBdaDispatch();
     }
 
     /// <summary>
@@ -581,6 +582,274 @@ public static unsafe class RealWorldBenchmarks
         {
             var (nvTflops, amdBw, totalMs) = het.RunConcurrentWorkload(nvElements: 2_097_152, amdSizeMb: 128);
             Console.WriteLine($"  [Heterogeneous Overlap]       : {totalMs:F2} ms total | NVIDIA {nvTflops:F2} TFLOPS + AMD HIP {amdBw:F2} GB/s");
+        }
+        Console.WriteLine();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BdaVecAddPush
+    {
+        public ulong AddrA;
+        public ulong AddrB;
+        public ulong AddrC;
+        public uint Count;
+    }
+
+    private static readonly uint[] LegacyVectorAddSpirv =
+    [
+        0x07230203, 0x00010300, 0x00070000, 0x0000001B, 0x00000000, 0x00020011, 0x00000001, 0x0003000E,
+        0x00000000, 0x00000001, 0x0006000F, 0x00000005, 0x00000001, 0x6E69616D, 0x00000000, 0x00000002,
+        0x00060010, 0x00000001, 0x00000011, 0x00000040, 0x00000001, 0x00000001, 0x00040047, 0x00000002,
+        0x0000000B, 0x0000001C, 0x00040047, 0x00000003, 0x00000006, 0x00000004, 0x00030047, 0x00000004,
+        0x00000003, 0x00050048, 0x00000004, 0x00000000, 0x00000023, 0x00000000, 0x00040047, 0x00000005,
+        0x00000022, 0x00000000, 0x00040047, 0x00000005, 0x00000021, 0x00000000, 0x00040047, 0x00000006,
+        0x00000022, 0x00000000, 0x00040047, 0x00000006, 0x00000021, 0x00000001, 0x00040047, 0x00000007,
+        0x00000022, 0x00000000, 0x00040047, 0x00000007, 0x00000021, 0x00000002, 0x00020013, 0x00000008,
+        0x00030021, 0x00000009, 0x00000008, 0x00040015, 0x0000000A, 0x00000020, 0x00000000, 0x00030016,
+        0x0000000B, 0x00000020, 0x00040017, 0x0000000C, 0x0000000A, 0x00000003, 0x00040020, 0x0000000D,
+        0x00000001, 0x0000000C, 0x0004003B, 0x0000000D, 0x00000002, 0x00000001, 0x00040020, 0x0000000E,
+        0x00000001, 0x0000000A, 0x0004002B, 0x0000000A, 0x0000000F, 0x00000000, 0x0003001D, 0x00000003,
+        0x0000000B, 0x0003001E, 0x00000004, 0x00000003, 0x00040020, 0x00000010, 0x00000002, 0x00000004,
+        0x0004003B, 0x00000010, 0x00000005, 0x00000002, 0x0004003B, 0x00000010, 0x00000006, 0x00000002,
+        0x0004003B, 0x00000010, 0x00000007, 0x00000002, 0x00040020, 0x00000011, 0x00000002, 0x0000000B,
+        0x00050036, 0x00000008, 0x00000001, 0x00000000, 0x00000009, 0x000200F8, 0x00000012, 0x00050041,
+        0x0000000E, 0x00000013, 0x00000002, 0x0000000F, 0x0004003D, 0x0000000A, 0x00000014, 0x00000013,
+        0x00060041, 0x00000011, 0x00000015, 0x00000005, 0x0000000F, 0x00000014, 0x0004003D, 0x0000000B,
+        0x00000016, 0x00000015, 0x00060041, 0x00000011, 0x00000017, 0x00000006, 0x0000000F, 0x00000014,
+        0x0004003D, 0x0000000B, 0x00000018, 0x00000017, 0x00050081, 0x0000000B, 0x00000019, 0x00000016,
+        0x00000018, 0x00060041, 0x00000011, 0x0000001A, 0x00000007, 0x0000000F, 0x00000014, 0x0003003E,
+        0x0000001A, 0x00000019, 0x000100FD, 0x00010038
+    ];
+
+    private static readonly uint[] BdaVectorAddSpirv =
+    [
+        0x07230203u, 0x00010500u, 0x00000000u, 48u, 0x00000000u,
+        (2u << 16) | 17u, 1u,
+        (2u << 16) | 17u, 5347u,
+        (2u << 16) | 17u, 11u,
+        (3u << 16) | 14u, 5348u, 1u,
+        (7u << 16) | 15u, 5u, 1u, 0x6E69616Du, 0x00000000u, 2u, 3u,
+        (6u << 16) | 16u, 1u, 17u, 64u, 1u, 1u,
+        (4u << 16) | 71u, 2u, 11u, 28u,
+        (3u << 16) | 71u, 4u, 2u,
+        (5u << 16) | 72u, 4u, 0u, 35u, 0u,
+        (5u << 16) | 72u, 4u, 1u, 35u, 8u,
+        (5u << 16) | 72u, 4u, 2u, 35u, 16u,
+        (5u << 16) | 72u, 4u, 3u, 35u, 24u,
+        (4u << 16) | 71u, 11u, 6u, 4u,
+        (3u << 16) | 71u, 12u, 2u,
+        (5u << 16) | 72u, 12u, 0u, 35u, 0u,
+        (2u << 16) | 19u, 5u,
+        (3u << 16) | 33u, 6u, 5u,
+        (4u << 16) | 21u, 7u, 32u, 0u,
+        (4u << 16) | 21u, 8u, 64u, 0u,
+        (3u << 16) | 22u, 9u, 32u,
+        (4u << 16) | 23u, 10u, 7u, 3u,
+        (3u << 16) | 29u, 11u, 9u,
+        (3u << 16) | 30u, 12u, 11u,
+        (4u << 16) | 32u, 13u, 5349u, 12u,
+        (4u << 16) | 32u, 14u, 5349u, 9u,
+        (6u << 16) | 30u, 4u, 8u, 8u, 8u, 7u,
+        (4u << 16) | 32u, 15u, 9u, 4u,
+        (4u << 16) | 32u, 16u, 9u, 8u,
+        (4u << 16) | 32u, 17u, 9u, 7u,
+        (4u << 16) | 32u, 18u, 1u, 10u,
+        (4u << 16) | 32u, 19u, 1u, 7u,
+        (2u << 16) | 20u, 20u,
+        (4u << 16) | 43u, 7u, 21u, 0u,
+        (4u << 16) | 43u, 7u, 22u, 1u,
+        (4u << 16) | 43u, 7u, 23u, 2u,
+        (4u << 16) | 43u, 7u, 24u, 3u,
+        (4u << 16) | 59u, 18u, 2u, 1u,
+        (4u << 16) | 59u, 15u, 3u, 9u,
+        (5u << 16) | 54u, 5u, 1u, 0u, 6u,
+        (2u << 16) | 248u, 25u,
+        (5u << 16) | 65u, 19u, 26u, 2u, 21u,
+        (4u << 16) | 61u, 7u, 27u, 26u,
+        (5u << 16) | 65u, 17u, 28u, 3u, 24u,
+        (4u << 16) | 61u, 7u, 29u, 28u,
+        (5u << 16) | 172u, 20u, 30u, 27u, 29u,
+        (3u << 16) | 247u, 31u, 0u,
+        (4u << 16) | 250u, 30u, 32u, 31u,
+        (2u << 16) | 248u, 32u,
+        (1u << 16) | 253u,
+        (2u << 16) | 248u, 31u,
+        (5u << 16) | 65u, 16u, 33u, 3u, 21u,
+        (4u << 16) | 61u, 8u, 34u, 33u,
+        (4u << 16) | 120u, 13u, 35u, 34u,
+        (6u << 16) | 65u, 14u, 36u, 35u, 21u, 27u,
+        (6u << 16) | 61u, 9u, 37u, 36u, 2u, 4u,
+        (5u << 16) | 65u, 16u, 38u, 3u, 22u,
+        (4u << 16) | 61u, 8u, 39u, 38u,
+        (4u << 16) | 120u, 13u, 40u, 39u,
+        (6u << 16) | 65u, 14u, 41u, 40u, 21u, 27u,
+        (6u << 16) | 61u, 9u, 42u, 41u, 2u, 4u,
+        (5u << 16) | 129u, 9u, 43u, 37u, 42u,
+        (5u << 16) | 65u, 16u, 44u, 3u, 23u,
+        (4u << 16) | 61u, 8u, 45u, 44u,
+        (4u << 16) | 120u, 13u, 46u, 45u,
+        (6u << 16) | 65u, 14u, 47u, 46u, 21u, 27u,
+        (5u << 16) | 62u, 47u, 43u, 2u, 4u,
+        (1u << 16) | 253u,
+        (1u << 16) | 56u
+    ];
+
+    /// <summary>
+    /// Benchmark 7: Vulkan MegaArena (2 MiB Slab Sub-Allocator) &amp; BDA Zero-Descriptor Dispatch vs Legacy
+    /// </summary>
+    public static void Benchmark7_VulkanMegaArenaAndBdaDispatch()
+    {
+        Console.ForegroundColor = ConsoleColor.Yellow;
+        Console.WriteLine("--------------------------------------------------------------------------------");
+        Console.WriteLine("BENCHMARK 7: Vulkan 2 MiB VkMegaArena & BDA Zero-Descriptor Dispatch vs Legacy");
+        Console.WriteLine("--------------------------------------------------------------------------------");
+        Console.ResetColor();
+
+        if (!VulkanDriver.IsAvailable() || !VulkanContext.IsSupported)
+        {
+            Console.WriteLine("  Vulkan unavailable on this host. Skipping.\n");
+            return;
+        }
+
+        var devices = VulkanContext.EnumerateDevices();
+        foreach (var d in devices)
+        {
+            if (d.DeviceType == VulkanDriver.VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+            // Focus on native hardware Vulkan adapters (skip D3D12 translation wrappers when native exists)
+            if (d.Name.Contains("Direct3D12", StringComparison.OrdinalIgnoreCase)) continue;
+
+            using var engine = new VulkanEngine(d.Ordinal);
+            engine.Initialize();
+
+            Console.WriteLine(
+                $"  [{d.Ordinal}] {engine.DeviceInfo.DeviceName} | Sg={engine.SubgroupSize} [{engine.MinSubgroupSize}..{engine.MaxSubgroupSize}] " +
+                $"ReqSg32={engine.SupportsRequiredSubgroupSize32} BDA={engine.SupportsBufferDeviceAddress} " +
+                $"CoopMat(F16={engine.HasCooperativeMatrixF16}, I8={engine.HasCooperativeMatrixI8})");
+
+            // 1. Allocation Benchmark: 500 x 16 KB buffers via AllocateDeviceBuffer vs VulkanMegaArena
+            const int allocCount = 500;
+            const ulong allocBytes = 16UL * 1024UL;
+
+            for (int w = 0; w < 10; w++)
+            {
+                using var wb = engine.AllocateDeviceBuffer(allocBytes);
+            }
+
+            var swRaw = Stopwatch.StartNew();
+            var rawBufs = new VulkanDeviceBuffer[allocCount];
+            for (int i = 0; i < allocCount; i++)
+                rawBufs[i] = engine.AllocateDeviceBuffer(allocBytes);
+            for (int i = 0; i < allocCount; i++)
+                rawBufs[i].Dispose();
+            swRaw.Stop();
+
+            using var arena = engine.CreateMegaArena(defaultSlabBytes: 32UL * 1024UL * 1024UL, preferHostMapped: true, hostCached: false);
+            _ = arena.AllocateBytes(allocBytes); // warm first slab
+            arena.Reset();
+
+            var swArena = Stopwatch.StartNew();
+            for (int i = 0; i < allocCount; i++)
+                _ = arena.AllocateBytes(allocBytes);
+            arena.Reset();
+            swArena.Stop();
+
+            double rawUs = swRaw.Elapsed.TotalMicroseconds / allocCount;
+            double arenaUs = swArena.Elapsed.TotalMicroseconds / allocCount;
+            Console.WriteLine(
+                $"      Alloc+Free ({allocCount}x 16KB): Legacy vkAllocateMemory={rawUs:F2} us/buf vs MegaArena={arenaUs:F3} us/buf ({rawUs / Math.Max(arenaUs, 0.001):F1}x faster)");
+
+            if (!engine.SupportsBufferDeviceAddress)
+            {
+                Console.WriteLine("      BDA unsupported on this adapter; skipping BDA dispatch benchmark.");
+                continue;
+            }
+
+            // 2. Dispatch Benchmark: Legacy Descriptor-Set DispatchCompute vs Zero-Descriptor BDA vs 16-Dispatch Batch
+            const int N = 4096;
+            const int dispatches = 200;
+            float[] initA = new float[N];
+            float[] initB = new float[N];
+            for (int i = 0; i < N; i++) { initA[i] = 1.0f; initB[i] = 2.0f; }
+
+            using var bufA = engine.AllocateDeviceBuffer<float>(initA);
+            using var bufB = engine.AllocateDeviceBuffer<float>(initB);
+            using var bufC = engine.AllocateDeviceBuffer<float>(N);
+            using var legacyPipe = engine.CreateComputePipeline(LegacyVectorAddSpirv, storageBufferCount: 3);
+
+            VulkanBufferSlice sliceA = arena.AllocateCopy<float>(initA);
+            VulkanBufferSlice sliceB = arena.AllocateCopy<float>(initB);
+            VulkanBufferSlice sliceC = arena.AllocateZeroed((ulong)N * sizeof(float));
+            uint reqSg = engine.SupportsRequiredSubgroupSize32 ? 32u : 0u;
+            using var bdaPipe = engine.CreateBdaComputePipeline(BdaVectorAddSpirv, (uint)sizeof(BdaVecAddPush), requiredSubgroupSize: reqSg);
+            var pc = new BdaVecAddPush
+            {
+                AddrA = sliceA.DeviceAddress,
+                AddrB = sliceB.DeviceAddress,
+                AddrC = sliceC.DeviceAddress,
+                Count = N
+            };
+
+            VulkanDeviceBuffer[] legacyBufs = [bufA, bufB, bufC];
+            for (int w = 0; w < 10; w++)
+            {
+                engine.DispatchCompute(legacyPipe, legacyBufs, (uint)((N + 63) / 64));
+                engine.DispatchComputeBda(bdaPipe, in pc, (uint)((N + 63) / 64));
+            }
+
+            long allocBeforeLegacy = GC.GetAllocatedBytesForCurrentThread();
+            var swLegacy = Stopwatch.StartNew();
+            for (int i = 0; i < dispatches; i++)
+                engine.DispatchCompute(legacyPipe, legacyBufs, (uint)((N + 63) / 64));
+            swLegacy.Stop();
+            long allocLegacy = GC.GetAllocatedBytesForCurrentThread() - allocBeforeLegacy;
+
+            long allocBeforeBda = GC.GetAllocatedBytesForCurrentThread();
+            var swBda = Stopwatch.StartNew();
+            for (int i = 0; i < dispatches; i++)
+                engine.DispatchComputeBda(bdaPipe, in pc, (uint)((N + 63) / 64));
+            swBda.Stop();
+            long allocBda = GC.GetAllocatedBytesForCurrentThread() - allocBeforeBda;
+
+            const int batchKernels = 16;
+            const int batchIters = 50;
+            using var batch = new VulkanCommandBatch(engine.Context);
+            for (int w = 0; w < 5; w++)
+            {
+                batch.Begin();
+                for (int k = 0; k < batchKernels; k++)
+                {
+                    batch.DispatchBda(bdaPipe, in pc, (uint)((N + 63) / 64));
+                    if (k + 1 < batchKernels) batch.BarrierCompute();
+                }
+                batch.BarrierHostRead();
+                batch.End();
+                batch.SubmitAndWait();
+            }
+
+            long allocBeforeBatch = GC.GetAllocatedBytesForCurrentThread();
+            var swBatch = Stopwatch.StartNew();
+            for (int i = 0; i < batchIters; i++)
+            {
+                batch.Begin();
+                for (int k = 0; k < batchKernels; k++)
+                {
+                    batch.DispatchBda(bdaPipe, in pc, (uint)((N + 63) / 64));
+                    if (k + 1 < batchKernels) batch.BarrierCompute();
+                }
+                batch.BarrierHostRead();
+                batch.End();
+                batch.SubmitAndWait();
+            }
+            swBatch.Stop();
+            long allocBatch = GC.GetAllocatedBytesForCurrentThread() - allocBeforeBatch;
+
+            double legacyDispUs = swLegacy.Elapsed.TotalMicroseconds / dispatches;
+            double bdaDispUs = swBda.Elapsed.TotalMicroseconds / dispatches;
+            double batchPerKernelUs = swBatch.Elapsed.TotalMicroseconds / (batchIters * batchKernels);
+            Console.WriteLine(
+                $"      Dispatch ({N} elems): Legacy DescSet={legacyDispUs:F2} us ({allocLegacy / (double)dispatches:F0} B/op) | " +
+                $"BDA Zero-Desc={bdaDispUs:F2} us ({allocBda / (double)dispatches:F0} B/op, {legacyDispUs / bdaDispUs:F2}x) | " +
+                $"BDA 16x Batch={batchPerKernelUs:F2} us/kernel ({allocBatch / (double)batchIters:F0} B/batch, {legacyDispUs / batchPerKernelUs:F2}x)");
         }
         Console.WriteLine();
     }

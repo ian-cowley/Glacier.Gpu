@@ -30,6 +30,8 @@ public sealed unsafe class VulkanComputePipeline : IDisposable
     public IntPtr PipelineHandle => _pipeline;
     public uint StorageBufferCount { get; }
     public uint PushConstantBytes { get; }
+    public uint RequiredSubgroupSize { get; }
+    public bool UsesBufferDeviceAddress { get; }
     public string EntryPoint { get; }
     public bool IsDisposed => _disposed;
 
@@ -41,7 +43,9 @@ public sealed unsafe class VulkanComputePipeline : IDisposable
         IntPtr pipeline,
         uint storageBufferCount,
         uint pushConstantBytes,
-        string entryPoint)
+        string entryPoint,
+        uint requiredSubgroupSize = 0,
+        bool usesBufferDeviceAddress = false)
     {
         _context = context;
         _shaderModule = shaderModule;
@@ -51,6 +55,8 @@ public sealed unsafe class VulkanComputePipeline : IDisposable
         StorageBufferCount = storageBufferCount;
         PushConstantBytes = pushConstantBytes;
         EntryPoint = entryPoint;
+        RequiredSubgroupSize = requiredSubgroupSize;
+        UsesBufferDeviceAddress = usesBufferDeviceAddress;
     }
 
     public void Dispose()
@@ -114,6 +120,18 @@ public sealed unsafe class VulkanEngine : IGpuEngine
     public bool IsInitialized => _initialized && !_disposed;
     public VulkanContext Context => _context ?? throw new InvalidOperationException("Engine not initialized.");
     public bool HasCooperativeMatrix => _context?.HasCooperativeMatrix ?? false;
+    public bool HasCooperativeMatrixF16 => _context?.HasCooperativeMatrixF16 ?? false;
+    public bool HasCooperativeMatrixI8 => _context?.HasCooperativeMatrixI8 ?? false;
+    public bool SupportsFloat16 => _context?.SupportsFloat16 ?? false;
+    public bool SupportsInt8 => _context?.SupportsInt8 ?? false;
+    public uint SubgroupSize => _context?.SubgroupSize ?? 32;
+    public uint MinSubgroupSize => _context?.MinSubgroupSize ?? 32;
+    public uint MaxSubgroupSize => _context?.MaxSubgroupSize ?? 64;
+    public bool SupportsSubgroupShuffle => _context?.SupportsSubgroupShuffle ?? false;
+    public bool SupportsRequiredSubgroupSize32 => _context?.SupportsRequiredSubgroupSize32 ?? false;
+    public bool SupportsBufferDeviceAddress => _context?.SupportsBufferDeviceAddress ?? false;
+    public uint MaxPushConstantsSize => _context?.MaxPushConstantsSize ?? 128;
+    public uint MaxStorageBufferRange => _context?.MaxStorageBufferRange ?? 0;
 
     /// <summary>
     /// True on discrete GPUs where pure <c>DEVICE_LOCAL</c> VRAM exceeds the host-visible BAR and staging uploads are optimal.
@@ -219,6 +237,18 @@ public sealed unsafe class VulkanEngine : IGpuEngine
     }
 
     /// <summary>
+    /// Creates a 2 MiB-aligned <see cref="VulkanMegaArena"/> slab sub-allocator over this engine's <see cref="Context"/>.
+    /// </summary>
+    public VulkanMegaArena CreateMegaArena(
+        ulong defaultSlabBytes = VulkanMegaArena.DefaultSlabBytes,
+        bool preferHostMapped = true,
+        bool hostCached = false)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return new VulkanMegaArena(Context, defaultSlabBytes, preferHostMapped, hostCached);
+    }
+
+    /// <summary>
     /// Compiles a SPIR-V word stream into a reusable <see cref="VulkanComputePipeline"/> bound to
     /// <paramref name="storageBufferCount"/> consecutive storage buffer descriptors (set 0, bindings <c>0..N-1</c>)
     /// and optional push constants.
@@ -228,6 +258,70 @@ public sealed unsafe class VulkanEngine : IGpuEngine
         uint storageBufferCount,
         uint pushConstantBytes = 0,
         string entryPoint = "main")
+        => CreateComputePipelineCore(spirvWords, storageBufferCount, pushConstantBytes, requiredSubgroupSize: 0, zeroDescriptorSet: false, entryPoint);
+
+    /// <summary>
+    /// Compiles a zero-descriptor-set <c>VK_KHR_buffer_device_address</c> push-constant compute pipeline
+    /// (with optional Wave32 subgroup size control). Throws <see cref="NotSupportedException"/> if BDA is unavailable;
+    /// use <see cref="TryCreateBdaComputePipeline(ReadOnlySpan{uint}, uint, out VulkanComputePipeline?, uint, string)"/>
+    /// when probing for non-BDA fallback.
+    /// </summary>
+    public VulkanComputePipeline CreateBdaComputePipeline(
+        ReadOnlySpan<uint> spirvWords,
+        uint pushConstantBytes,
+        uint requiredSubgroupSize = 0,
+        string entryPoint = "main")
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!Context.SupportsBufferDeviceAddress)
+            throw new NotSupportedException($"Vulkan device '{Context.DeviceName}' does not support VK_KHR_buffer_device_address.");
+
+        return CreateComputePipelineCore(spirvWords, storageBufferCount: 0, pushConstantBytes, requiredSubgroupSize, zeroDescriptorSet: true, entryPoint);
+    }
+
+    /// <summary>
+    /// Compiles a zero-descriptor-set <c>VK_KHR_buffer_device_address</c> push-constant compute pipeline from SPIR-V bytes.
+    /// </summary>
+    public VulkanComputePipeline CreateBdaComputePipeline(
+        ReadOnlySpan<byte> spirvBytes,
+        uint pushConstantBytes,
+        uint requiredSubgroupSize = 0,
+        string entryPoint = "main")
+    {
+        if (spirvBytes.Length < 20 || (spirvBytes.Length & 3) != 0)
+            throw new ArgumentException("SPIR-V bytecode must be at least 20 bytes and a multiple of 4 bytes.", nameof(spirvBytes));
+
+        return CreateBdaComputePipeline(MemoryMarshal.Cast<byte, uint>(spirvBytes), pushConstantBytes, requiredSubgroupSize, entryPoint);
+    }
+
+    /// <summary>
+    /// Attempts to compile a zero-descriptor-set BDA compute pipeline, returning <c>false</c> cleanly on devices without BDA support.
+    /// </summary>
+    public bool TryCreateBdaComputePipeline(
+        ReadOnlySpan<uint> spirvWords,
+        uint pushConstantBytes,
+        out VulkanComputePipeline? pipeline,
+        uint requiredSubgroupSize = 0,
+        string entryPoint = "main")
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!Context.SupportsBufferDeviceAddress)
+        {
+            pipeline = null;
+            return false;
+        }
+
+        pipeline = CreateComputePipelineCore(spirvWords, storageBufferCount: 0, pushConstantBytes, requiredSubgroupSize, zeroDescriptorSet: true, entryPoint);
+        return true;
+    }
+
+    private VulkanComputePipeline CreateComputePipelineCore(
+        ReadOnlySpan<uint> spirvWords,
+        uint storageBufferCount,
+        uint pushConstantBytes,
+        uint requiredSubgroupSize,
+        bool zeroDescriptorSet,
+        string entryPoint)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentException.ThrowIfNullOrWhiteSpace(entryPoint);
@@ -256,51 +350,54 @@ public sealed unsafe class VulkanEngine : IGpuEngine
                 VulkanDriver.Check(VulkanDriver.CreateShaderModule(device, ref smInfo, IntPtr.Zero, out shaderModule), "vkCreateShaderModule");
             }
 
-            if (storageBufferCount == 0)
+            if (!zeroDescriptorSet)
             {
-                var dslInfo = new VulkanDriver.VkDescriptorSetLayoutCreateInfo
+                if (storageBufferCount == 0)
                 {
-                    sType = VulkanDriver.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-                    bindingCount = 0,
-                    pBindings = IntPtr.Zero
-                };
-                VulkanDriver.Check(VulkanDriver.CreateDescriptorSetLayout(device, ref dslInfo, IntPtr.Zero, out descSetLayout), "vkCreateDescriptorSetLayout");
-            }
-            else
-            {
-                VulkanDriver.VkDescriptorSetLayoutBinding[]? rentedBindings = null;
-                Span<VulkanDriver.VkDescriptorSetLayoutBinding> bindings = storageBufferCount <= 32
-                    ? stackalloc VulkanDriver.VkDescriptorSetLayoutBinding[(int)storageBufferCount]
-                    : (rentedBindings = ArrayPool<VulkanDriver.VkDescriptorSetLayoutBinding>.Shared.Rent((int)storageBufferCount)).AsSpan(0, (int)storageBufferCount);
-                try
-                {
-                    for (uint i = 0; i < storageBufferCount; i++)
+                    var dslInfo = new VulkanDriver.VkDescriptorSetLayoutCreateInfo
                     {
-                        bindings[(int)i] = new VulkanDriver.VkDescriptorSetLayoutBinding
-                        {
-                            binding = i,
-                            descriptorType = VulkanDriver.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                            descriptorCount = 1,
-                            stageFlags = VulkanDriver.VK_SHADER_STAGE_COMPUTE_BIT
-                        };
-                    }
-
-                    fixed (VulkanDriver.VkDescriptorSetLayoutBinding* pBindings = bindings)
-                    {
-                        var dslInfo = new VulkanDriver.VkDescriptorSetLayoutCreateInfo
-                        {
-                            sType = VulkanDriver.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-                            bindingCount = storageBufferCount,
-                            pBindings = (IntPtr)pBindings
-                        };
-                        VulkanDriver.Check(VulkanDriver.CreateDescriptorSetLayout(device, ref dslInfo, IntPtr.Zero, out descSetLayout), "vkCreateDescriptorSetLayout");
-                    }
+                        sType = VulkanDriver.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                        bindingCount = 0,
+                        pBindings = IntPtr.Zero
+                    };
+                    VulkanDriver.Check(VulkanDriver.CreateDescriptorSetLayout(device, ref dslInfo, IntPtr.Zero, out descSetLayout), "vkCreateDescriptorSetLayout");
                 }
-                finally
+                else
                 {
-                    if (rentedBindings is not null)
+                    VulkanDriver.VkDescriptorSetLayoutBinding[]? rentedBindings = null;
+                    Span<VulkanDriver.VkDescriptorSetLayoutBinding> bindings = storageBufferCount <= 32
+                        ? stackalloc VulkanDriver.VkDescriptorSetLayoutBinding[(int)storageBufferCount]
+                        : (rentedBindings = ArrayPool<VulkanDriver.VkDescriptorSetLayoutBinding>.Shared.Rent((int)storageBufferCount)).AsSpan(0, (int)storageBufferCount);
+                    try
                     {
-                        ArrayPool<VulkanDriver.VkDescriptorSetLayoutBinding>.Shared.Return(rentedBindings);
+                        for (uint i = 0; i < storageBufferCount; i++)
+                        {
+                            bindings[(int)i] = new VulkanDriver.VkDescriptorSetLayoutBinding
+                            {
+                                binding = i,
+                                descriptorType = VulkanDriver.VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                descriptorCount = 1,
+                                stageFlags = VulkanDriver.VK_SHADER_STAGE_COMPUTE_BIT
+                            };
+                        }
+
+                        fixed (VulkanDriver.VkDescriptorSetLayoutBinding* pBindings = bindings)
+                        {
+                            var dslInfo = new VulkanDriver.VkDescriptorSetLayoutCreateInfo
+                            {
+                                sType = VulkanDriver.VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                                bindingCount = storageBufferCount,
+                                pBindings = (IntPtr)pBindings
+                            };
+                            VulkanDriver.Check(VulkanDriver.CreateDescriptorSetLayout(device, ref dslInfo, IntPtr.Zero, out descSetLayout), "vkCreateDescriptorSetLayout");
+                        }
+                    }
+                    finally
+                    {
+                        if (rentedBindings is not null)
+                        {
+                            ArrayPool<VulkanDriver.VkDescriptorSetLayoutBinding>.Shared.Return(rentedBindings);
+                        }
                     }
                 }
             }
@@ -315,12 +412,24 @@ public sealed unsafe class VulkanEngine : IGpuEngine
             var plInfo = new VulkanDriver.VkPipelineLayoutCreateInfo
             {
                 sType = VulkanDriver.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-                setLayoutCount = 1,
-                pSetLayouts = (IntPtr)(&dsl),
+                setLayoutCount = zeroDescriptorSet ? 0u : 1u,
+                pSetLayouts = zeroDescriptorSet ? IntPtr.Zero : (IntPtr)(&dsl),
                 pushConstantRangeCount = pushConstantBytes > 0 ? 1u : 0u,
                 pPushConstantRanges = pushConstantBytes > 0 ? (IntPtr)(&pushRange) : IntPtr.Zero
             };
             VulkanDriver.Check(VulkanDriver.CreatePipelineLayout(device, ref plInfo, IntPtr.Zero, out pipelineLayout), "vkCreatePipelineLayout");
+
+            bool useReqSg = requiredSubgroupSize > 0 &&
+                            ctx.SupportsRequiredSubgroupSize32 &&
+                            requiredSubgroupSize >= ctx.MinSubgroupSize &&
+                            requiredSubgroupSize <= ctx.MaxSubgroupSize;
+
+            var reqSgInfo = new VulkanDriver.VkPipelineShaderStageRequiredSubgroupSizeCreateInfo
+            {
+                sType = VulkanDriver.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+                pNext = IntPtr.Zero,
+                requiredSubgroupSize = requiredSubgroupSize
+            };
 
             int utf8Len = Encoding.UTF8.GetByteCount(entryPoint);
             byte[]? rented = null;
@@ -340,6 +449,8 @@ public sealed unsafe class VulkanEngine : IGpuEngine
                         stage = new VulkanDriver.VkPipelineShaderStageCreateInfo
                         {
                             sType = VulkanDriver.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                            pNext = useReqSg ? new IntPtr(&reqSgInfo) : IntPtr.Zero,
+                            flags = useReqSg ? VulkanDriver.VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT : 0u,
                             stage = VulkanDriver.VK_SHADER_STAGE_COMPUTE_BIT,
                             module = shaderModule,
                             pName = (IntPtr)pEntry
@@ -348,7 +459,7 @@ public sealed unsafe class VulkanEngine : IGpuEngine
                     };
 
                     IntPtr created = IntPtr.Zero;
-                    VulkanDriver.Check(VulkanDriver.CreateComputePipelines(device, IntPtr.Zero, 1, &cpInfo, IntPtr.Zero, &created), "vkCreateComputePipelines");
+                    VulkanDriver.Check(VulkanDriver.CreateComputePipelines(device, ctx.PipelineCacheHandle, 1, &cpInfo, IntPtr.Zero, &created), "vkCreateComputePipelines");
                     pipeline = created;
                 }
             }
@@ -368,7 +479,9 @@ public sealed unsafe class VulkanEngine : IGpuEngine
                 pipeline,
                 storageBufferCount,
                 pushConstantBytes,
-                entryPoint);
+                entryPoint,
+                useReqSg ? requiredSubgroupSize : 0u,
+                zeroDescriptorSet);
         }
         catch
         {
@@ -554,6 +667,77 @@ public sealed unsafe class VulkanEngine : IGpuEngine
             {
                 VulkanDriver.DestroyDescriptorPool(device, descPool, IntPtr.Zero);
             }
+        }
+    }
+
+    /// <summary>
+    /// Dispatches a zero-descriptor-set BDA push-constant <see cref="VulkanComputePipeline"/> with zero heap allocations
+    /// and zero descriptor pool/set creation overhead.
+    /// </summary>
+    public void DispatchComputeBda<TPush>(
+        VulkanComputePipeline pipeline,
+        in TPush pushConstants,
+        uint groupCountX,
+        uint groupCountY = 1,
+        uint groupCountZ = 1,
+        bool insertHostReadBarrier = true) where TPush : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(pipeline);
+        ObjectDisposedException.ThrowIf(pipeline.IsDisposed, pipeline);
+        if (!pipeline.UsesBufferDeviceAddress)
+            throw new ArgumentException("Pipeline was not created as a zero-descriptor-set BDA pipeline.", nameof(pipeline));
+        if ((uint)sizeof(TPush) != pipeline.PushConstantBytes)
+            throw new ArgumentException($"Expected {pipeline.PushConstantBytes} push constant bytes, received {sizeof(TPush)}.", nameof(pushConstants));
+        if (groupCountX == 0 || groupCountY == 0 || groupCountZ == 0)
+            throw new ArgumentOutOfRangeException(nameof(groupCountX), "Dispatch workgroup dimensions must be >= 1.");
+
+        fixed (TPush* pPush = &pushConstants)
+        {
+            Context.DispatchBdaAndWait(
+                pipeline.PipelineHandle,
+                pipeline.PipelineLayoutHandle,
+                (IntPtr)pPush,
+                (uint)sizeof(TPush),
+                groupCountX,
+                groupCountY,
+                groupCountZ,
+                insertHostReadBarrier);
+        }
+    }
+
+    /// <summary>
+    /// Dispatches a zero-descriptor-set BDA push-constant <see cref="VulkanComputePipeline"/> using raw push-constant bytes.
+    /// </summary>
+    public void DispatchComputeBda(
+        VulkanComputePipeline pipeline,
+        ReadOnlySpan<byte> pushConstants,
+        uint groupCountX,
+        uint groupCountY = 1,
+        uint groupCountZ = 1,
+        bool insertHostReadBarrier = true)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(pipeline);
+        ObjectDisposedException.ThrowIf(pipeline.IsDisposed, pipeline);
+        if (!pipeline.UsesBufferDeviceAddress)
+            throw new ArgumentException("Pipeline was not created as a zero-descriptor-set BDA pipeline.", nameof(pipeline));
+        if ((uint)pushConstants.Length != pipeline.PushConstantBytes)
+            throw new ArgumentException($"Expected {pipeline.PushConstantBytes} push constant bytes, received {pushConstants.Length}.", nameof(pushConstants));
+        if (groupCountX == 0 || groupCountY == 0 || groupCountZ == 0)
+            throw new ArgumentOutOfRangeException(nameof(groupCountX), "Dispatch workgroup dimensions must be >= 1.");
+
+        fixed (byte* pPush = pushConstants)
+        {
+            Context.DispatchBdaAndWait(
+                pipeline.PipelineHandle,
+                pipeline.PipelineLayoutHandle,
+                (IntPtr)pPush,
+                (uint)pushConstants.Length,
+                groupCountX,
+                groupCountY,
+                groupCountZ,
+                insertHostReadBarrier);
         }
     }
 

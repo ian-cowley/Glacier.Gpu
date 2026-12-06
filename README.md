@@ -45,7 +45,7 @@ if (d3d != null)
 | **Hardware Discovery** | Probes NVIDIA CUDA, AMD HIP, Direct3D 12, DirectML, and Vulkan adapters | `GpuEngineFactory`, `IGpuEngine`, `GpuDeviceInfo`, `DirectMlDriver` |
 | **NVIDIA CUDA & Graphs** | PTX/SASS loading (`ptxas.exe` or driver JIT), persistent ring buffer, multi-stream CUDA Graph capture | `NvidiaSassEngine`, `PersistentRingBuffer`, `GpuWorkTask`, `CudaGraphExecutor` |
 | **Direct3D 12 Compute & DirectML** | HLSL and precompiled DXBC compute dispatch, device buffers, zero-copy upload heaps, DirectML probe | `D3D12ComputeEngine`, `DirectMlEngine` |
-| **Vulkan 1.3 Compute** | SPIR-V pipeline creation, `dp4a` detection, topology-aware 32 MB staging to `DEVICE_LOCAL` VRAM | `VulkanEngine`, `VulkanContext`, `VulkanDeviceBuffer`, `VulkanComputePipeline` |
+| **Vulkan 1.3 Compute & BDA** | SPIR-V pipeline creation, `VkMegaArena` 2 MiB slab sub-allocator, `VK_KHR_buffer_device_address` zero-descriptor push-constant dispatch (with descriptor-set fallback), `VulkanCommandBatch`, Wave32 / `VK_KHR_cooperative_matrix` / `dp4a` probing, 32 MB persistent staging | `VulkanEngine`, `VulkanContext`, `VulkanMegaArena`, `VulkanBufferSlice`, `VulkanCommandBatch`, `VulkanDeviceBuffer`, `VulkanComputePipeline` |
 | **AMD HIP & Dual-GPU Overlap** | Host-mapped `hipHostMalloc` DMA buffers and concurrent NVIDIA + AMD execution | `AmdRdnaEngine`, `HeterogeneousEngine`, `UnifiedMemoryBlock<T>`, `GpuBuffer<T>` |
 | **Compilation & `Glacier.Compute` Bridge** | PTX normalization, kernel caching, and in-memory PTX/SPIR-V/DXBC builders | `KernelCompiler`, `KernelCache`, `KernelSources`, `GlacierComputeBridge` |
 
@@ -68,6 +68,8 @@ Measured with `dotnet run --project benchmarks/Glacier.Gpu.Benchmarks/Glacier.Gp
 | **D3D12 Wave32 vs Wave64 GEMV (`1000x2048`)** | AMD Radeon 890M | **96.9 us** Wave32 vs `110.1 us` Wave64 (`+12.0%`, `1.14x`) |
 | **D3D12 Command-List Round-Trip** | AMD Radeon 890M | **7.48 us** dispatch / **76.40 us** round-trip |
 | **Vulkan `DEVICE_LOCAL` Persistent Staging (`36 MB`)** | RTX 4060 / Radeon 890M | Upload **8.47 / 12.89 GB/s** \| Download **8.30 / 13.33 GB/s** (`HOST_CACHED`) |
+| **Vulkan `VulkanMegaArena` (2 MiB slab, 500x 16 KB)** | RTX 4060 / Radeon 890M | **0.102 us** (`7,893x`) / **0.090 us** (`6,514x`) vs `vkAllocateMemory` (`801.96 / 587.60 us`) |
+| **Vulkan BDA Zero-Desc & 16x `VulkanCommandBatch`** | RTX 4060 / Radeon 890M | **0 B/op**: **87.89 / 73.07 us** single (`3.27x / 1.04x`), **11.21 / 6.75 us/k** batched (`25.65x / 11.22x`) |
 | **Heterogeneous Concurrent Execution** | RTX 4060 + Radeon 890M | **128.65 ms** total (`13.43 TFLOPS` + `36.58 GB/s`) |
 
 See [docs/benchmarks.md](docs/benchmarks.md) for all adapter metrics and `DispatchBenchmarks`.

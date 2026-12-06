@@ -12,8 +12,8 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>Glacier.Gpu</PackageId>
-    <Version>1.2.2</Version>
-    <PackageReleaseNotes>v1.2.2: Aligned Glacier.Compute 1.1.2, optimized CUDA/Vulkan dispatch paths, and streamlined CI.</PackageReleaseNotes>
+    <Version>1.3.0</Version>
+    <PackageReleaseNotes>v1.3.0: Added VkPhysicalDeviceLimits ABI uint alignment, Wave32/Subgroup and VK_KHR_buffer_device_address / VK_KHR_cooperative_matrix capability probing, VkPipelineCache, VulkanMegaArena (2 MiB slab sub-allocator), zero-descriptor push-constant DispatchComputeBda (with descriptor-set fallback), and VulkanCommandBatch.</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Heterogeneous Bare-Metal GPU Compute Engine in C# .NET 10 with Glacier.Compute foundational integration. Bypasses CUDA runtime to execute raw SASS machine code, multi-slot persistent ring buffer megakernels on non-blocking streams, Direct3D 12 compute shaders, Vulkan compute, and AMD RDNA zero-copy APU unified memory.</Description>

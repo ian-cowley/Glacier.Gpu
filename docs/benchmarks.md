@@ -61,3 +61,12 @@ Workload: `1,000` rows x `2,048` columns FP32 GEMV (`50` iterations):
 | **D3D12 (RTX 4060 Laptop)** (`1.2.359`, `0 MB` BAR) | `True` / `True` | `1.97 ms` (**7.92 GB/s**) / `2.12 ms` (**7.36 GB/s**) | `4.45 ms` (**7.91 GB/s**) / `4.67 ms` (**7.53 GB/s**) |
 | **AMD Radeon 890M** (`1.4.359`, `10,936 MB` BAR) | `True` / `False` | `1.19 ms` (**13.15 GB/s**) / `1.24 ms` (**12.58 GB/s**) | `2.73 ms` (**12.89 GB/s**) / `2.64 ms` (**13.33 GB/s**) |
 | **D3D12 (Radeon 890M)** (`1.2.359`, `15,892 MB` BAR) | `True` / `False` | `1.37 ms` (**11.42 GB/s**) / `1.16 ms` (**13.49 GB/s**) | `2.31 ms` (**15.19 GB/s**) / `2.34 ms` (**15.03 GB/s**) |
+
+## 5. Vulkan 2 MiB `VulkanMegaArena`, BDA Zero-Descriptor Dispatch & Capability Probing (Benchmark 7)
+
+Workload: `500` sequential `16 KB` alloc/free cycles (`vkAllocateMemory` vs `VulkanMegaArena`), and `4,096`-element `VectorAdd` dispatch (`Legacy DescriptorSet` vs `DispatchComputeBda` zero-descriptor push-constant vs `16`-kernel `VulkanCommandBatch`):
+
+| Vulkan Physical Device | Capabilities Probed | `500x 16 KB` Alloc+Free (Legacy -> Arena) | Dispatch Latency & Managed Alloc (Legacy -> BDA Zero-Desc -> 16x Batch) |
+| :--- | :--- | :--- | :--- |
+| **NVIDIA RTX 4060 Laptop** | `Sg=32 [32..32], ReqSg32=True, BDA=True, CoopMat(F16=True, I8=False)` | `801.96 us` -> **0.102 us/buf** (**7,893.3x**) | `287.47 us (424 B)` -> **87.89 us (0 B, 3.27x)** -> **11.21 us/k (1 B/batch, 25.65x)** |
+| **AMD Radeon 890M** | `Sg=64 [32..64], ReqSg32=True, BDA=True, CoopMat(F16=True, I8=True)` | `587.60 us` -> **0.090 us/buf** (**6,514.4x**) | `75.75 us (424 B)` -> **73.07 us (0 B, 1.04x)** -> **6.75 us/k (1 B/batch, 11.22x)** |
