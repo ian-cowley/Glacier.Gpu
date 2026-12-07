@@ -10,7 +10,8 @@ Glacier.Gpu
 ├── Compilation/   KernelCompiler (ptxas / PTX JIT), KernelCache, KernelSources, GlacierComputeBridge
 ├── RingBuffer/    PersistentRingBuffer (Vyukov sequence turn lease) and 64-byte GpuWorkTask
 └── Engines/       NvidiaSassEngine, CudaGraphExecutor, AmdRdnaEngine, D3D12ComputeEngine,
-                   DirectMlEngine, VulkanContext/VulkanEngine, HeterogeneousEngine
+                   DirectMlEngine, VulkanContext/VulkanEngine, VulkanMegaArena,
+                   VulkanCommandBatch, HeterogeneousEngine
 ```
 
 ---
@@ -41,9 +42,11 @@ Glacier.Gpu
 
 Captures repeating kernel chains on non-blocking CUDA streams using `cuStreamBeginCapture_v2` / `cuGraphInstantiate` and replays them through a single `cuGraphLaunch` (`28.75 us` vs `162.30 us` for a 16-kernel chain on RTX 4060 Laptop). Multi-stream fork/join patterns synchronize via `ForkStream` and `JoinStream` events, and capture failures fall back to direct stream execution.
 
-### `VulkanContext` Memory Topology Selection
+### `VulkanContext` Memory Topology, Capability Probing & `v1.3.0` Execution Path
 
-`VulkanContext` inspects `VkPhysicalDeviceMemoryProperties`, `VK_KHR_shader_integer_dot_product` (`dp4a`), and `VK_KHR_cooperative_matrix`:
+`VulkanContext` reads `VkPhysicalDeviceLimits` (`504B`/`824B` `uint`-aligned struct layout) and probes Vulkan 1.3 subgroup and extension features:
 
-- When `MaxDeviceLocalHeapBytes > 2 * MaxHostVisibleDeviceLocalHeapBytes` (such as discrete GPUs behind a 256 MB BAR or D3D12-wrapped adapters reporting `0 MB` host-visible `DEVICE_LOCAL`), `PreferDeviceLocalStaging` becomes `true` and weight uploads copy through a reusable staging buffer (clamped between `DefaultMinStagingBytes = 4 MB` and `DefaultMaxStagingBytes = 32 MB`) via `vkCmdCopyBuffer`.
-- On unified-memory APUs where host-visible VRAM equals total VRAM, buffers map directly without staging copies (`PreferDeviceLocalStaging = false`).
+- **Capability Probing:** Exposes `SubgroupSize`, `MinSubgroupSize`, `MaxSubgroupSize`, `SupportsRequiredSubgroupSize32` (`VK_EXT_subgroup_size_control`), `SupportsSubgroupShuffle`, `SupportsBufferDeviceAddress` (`VK_KHR_buffer_device_address`), `SupportsIntegerDotProduct` (`dp4a`), `HasCooperativeMatrix`, `HasCooperativeMatrixF16`, and `HasCooperativeMatrixI8` (`VK_KHR_cooperative_matrix`).
+- **Staging Selection:** When `MaxDeviceLocalHeapBytes > 2 * MaxHostVisibleDeviceLocalHeapBytes` (such as discrete GPUs behind a 256 MB BAR or D3D12-wrapped adapters reporting `0 MB` host-visible `DEVICE_LOCAL`), `PreferDeviceLocalStaging` becomes `true` and weight uploads copy through a reusable staging buffer (clamped between `DefaultMinStagingBytes = 4 MB` and `DefaultMaxStagingBytes = 32 MB`) via `vkCmdCopyBuffer`. On unified-memory APUs where host-visible VRAM equals total VRAM, buffers map directly without staging copies (`PreferDeviceLocalStaging = false`).
+- **`VulkanMegaArena` & `VulkanBufferSlice`:** Sub-allocates `2 MiB`-aligned (`HugePageAlignment`) slices from `64 MiB` (`DefaultSlabBytes`) slabs, eliminating per-buffer `vkCreateBuffer`/`vkAllocateMemory`/`vkMapMemory` calls and GTT/VRAM page-table fragmentation.
+- **Zero-Descriptor BDA Dispatch & `VulkanCommandBatch`:** `CreateBdaComputePipeline` / `TryCreateBdaComputePipeline` compile `VkPipelineCache`-cached pipelines with zero descriptor sets (`UsesBufferDeviceAddress = true`), passing `ulong DeviceAddress` values via push constants (`DispatchComputeBda`) with clean descriptor-set fallback when BDA is absent. `VulkanCommandBatch` records multiple BDA or indirect dispatches separated by `BarrierCompute()`, `BarrierHostRead()`, or `BarrierTransferToCompute()` into a single reusable command buffer and fence (`SubmitAndWait`).

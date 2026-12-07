@@ -141,6 +141,10 @@ d3d12.DownloadBuffer<float>(devBuf, zeroCopy.Span);
 
 ## 6. Vulkan 1.3 Compute (`VulkanEngine`)
 
+### Capability Probing (`Wave32`, `CoopMatrix`, `BDA`, `dp4a`)
+
+`VulkanContext` and `VulkanEngine` probe physical device features and subgroup limits at initialization (`VkPhysicalDeviceLimits` `504B`/`824B` aligned):
+
 ```csharp
 using Glacier.Gpu.Engines;
 
@@ -149,15 +153,56 @@ if (!VulkanContext.IsSupported) return;
 using var vk = new VulkanEngine(deviceOrdinal: 0);
 vk.Initialize();
 
-Console.WriteLine($"dp4a={vk.SupportsIntegerDotProduct}, PreferStaging={vk.PreferDeviceLocalStaging}");
-
-using VulkanDeviceBuffer devBuf = vk.AllocateDeviceBuffer<float>(hostWeights);
-using VulkanComputePipeline pipe = vk.CreateComputePipeline(spirvBytes, storageBufferCount: 3, pushConstantBytes: 4);
-vk.DispatchCompute(pipe, [devBufA, devBufB, devBufOut], groupCountX: 64);
-vk.Synchronize();
+Console.WriteLine(
+    $"Sg={vk.SubgroupSize} [{vk.MinSubgroupSize}..{vk.MaxSubgroupSize}], " +
+    $"ReqSg32={vk.SupportsRequiredSubgroupSize32}, Shuffle={vk.SupportsSubgroupShuffle}, " +
+    $"BDA={vk.SupportsBufferDeviceAddress}, dp4a={vk.SupportsIntegerDotProduct}, " +
+    $"CoopMat(F16={vk.HasCooperativeMatrixF16}, I8={vk.HasCooperativeMatrixI8})");
 ```
 
-Use `UploadViaStaging` and `DownloadViaStaging` to copy between host memory and pure `DEVICE_LOCAL` buffers through `VulkanContext`'s reusable staging buffer (up to `DefaultMaxStagingBytes = 32 MB`).
+### `VulkanMegaArena` (2 MiB Slab Sub-Allocator)
+
+Allocate many small buffers out of `2 MiB`-aligned (`HugePageAlignment`) slabs (`DefaultSlabBytes = 64 MiB`) instead of issuing per-buffer `vkAllocateMemory` calls:
+
+```csharp
+using VulkanMegaArena arena = vk.CreateMegaArena(
+    defaultSlabBytes: VulkanMegaArena.DefaultSlabBytes,
+    preferHostMapped: true,
+    hostCached: false);
+
+VulkanBufferSlice sliceA = arena.Allocate(4096 * sizeof(float));
+sliceA.AsSpan<float>().Fill(1.0f);
+// Read sliceA.DeviceAddress for BDA push-constant kernels, then arena.Free(sliceA)
+```
+
+### BDA Zero-Descriptor Dispatch & `VulkanCommandBatch`
+
+When `vk.SupportsBufferDeviceAddress` is `true`, compile zero-descriptor-set pipelines and pass `ulong DeviceAddress` pointers in push constants (or fall back cleanly to descriptor sets via `TryCreateBdaComputePipeline` + `CreateComputePipeline`):
+
+```csharp
+if (vk.TryCreateBdaComputePipeline(spirvBytes, pushConstantBytes: 24, out VulkanComputePipeline? bdaPipe, requiredSubgroupSize: 32))
+{
+    using (bdaPipe)
+    using (var batch = new VulkanCommandBatch(vk.Context))
+    {
+        batch.Begin();
+        batch.DispatchBda(bdaPipe!, pushStruct, groupCountX: 64);
+        batch.BarrierCompute();
+        batch.DispatchBda(bdaPipe!, pushStruct, groupCountX: 64);
+        batch.End();
+        batch.SubmitAndWait();
+    }
+}
+else
+{
+    using VulkanDeviceBuffer devBuf = vk.AllocateDeviceBuffer<float>(hostWeights);
+    using VulkanComputePipeline pipe = vk.CreateComputePipeline(spirvBytes, storageBufferCount: 3, pushConstantBytes: 4);
+    vk.DispatchCompute(pipe, [devBufA, devBufB, devBufOut], groupCountX: 64);
+    vk.Synchronize();
+}
+```
+
+Use `UploadViaStaging` and `DownloadViaStaging` to copy between host memory and pure `DEVICE_LOCAL` buffers through `VulkanContext`'s reusable staging buffer (up to `DefaultMaxStagingBytes = 32 MB`). All Vulkan pipelines share an internal `VkPipelineCache`.
 
 ---
 

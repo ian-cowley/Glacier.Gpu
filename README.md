@@ -45,7 +45,7 @@ if (d3d != null)
 | **Hardware Discovery** | Probes NVIDIA CUDA, AMD HIP, Direct3D 12, DirectML, and Vulkan adapters | `GpuEngineFactory`, `IGpuEngine`, `GpuDeviceInfo`, `DirectMlDriver` |
 | **NVIDIA CUDA & Graphs** | PTX/SASS loading (`ptxas.exe` or driver JIT), persistent ring buffer, multi-stream CUDA Graph capture | `NvidiaSassEngine`, `PersistentRingBuffer`, `GpuWorkTask`, `CudaGraphExecutor` |
 | **Direct3D 12 Compute & DirectML** | HLSL and precompiled DXBC compute dispatch, device buffers, zero-copy upload heaps, DirectML probe | `D3D12ComputeEngine`, `DirectMlEngine` |
-| **Vulkan 1.3 Compute & BDA** | SPIR-V pipeline creation, `VkMegaArena` 2 MiB slab sub-allocator, `VK_KHR_buffer_device_address` zero-descriptor push-constant dispatch (with descriptor-set fallback), `VulkanCommandBatch`, Wave32 / `VK_KHR_cooperative_matrix` / `dp4a` probing, 32 MB persistent staging | `VulkanEngine`, `VulkanContext`, `VulkanMegaArena`, `VulkanBufferSlice`, `VulkanCommandBatch`, `VulkanDeviceBuffer`, `VulkanComputePipeline` |
+| **Vulkan 1.3 Compute & BDA** | SPIR-V pipeline creation (`VkPipelineCache`), `VulkanMegaArena` 2 MiB slab sub-allocator, `VK_KHR_buffer_device_address` zero-descriptor push-constant dispatch (with descriptor-set fallback), `VulkanCommandBatch`, Wave32 / `CoopMatrix` (`VK_KHR_cooperative_matrix` F16/I8) / `dp4a` probing, 32 MB persistent staging | `VulkanEngine`, `VulkanContext`, `VulkanMegaArena`, `VulkanBufferSlice`, `VulkanCommandBatch`, `VulkanDeviceBuffer`, `VulkanComputePipeline` |
 | **AMD HIP & Dual-GPU Overlap** | Host-mapped `hipHostMalloc` DMA buffers and concurrent NVIDIA + AMD execution | `AmdRdnaEngine`, `HeterogeneousEngine`, `UnifiedMemoryBlock<T>`, `GpuBuffer<T>` |
 | **Compilation & `Glacier.Compute` Bridge** | PTX normalization, kernel caching, and in-memory PTX/SPIR-V/DXBC builders | `KernelCompiler`, `KernelCache`, `KernelSources`, `GlacierComputeBridge` |
 
@@ -79,6 +79,7 @@ See [docs/benchmarks.md](docs/benchmarks.md) for all adapter metrics and `Dispat
 - [User Manual](docs/manual.md) — hardware discovery, CUDA Graphs, PersistentRingBuffer, D3D12 HLSL/DXBC, Vulkan compute, PTX compilation, and TDR troubleshooting
 - [Architecture](docs/architecture.md) — driver bindings, 64-byte ring descriptors, Vyukov turn-lease synchronization, heap staging heuristics, and constraints
 - [Benchmarks](docs/benchmarks.md) — full physical hardware telemetry across CUDA, D3D12, HIP, and Vulkan
+- [Changelog](CHANGELOG.md) — release history (`v1.2.2` – `v1.3.0`)
 
 ## License & Credits
 
