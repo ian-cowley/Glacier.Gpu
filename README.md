@@ -2,12 +2,13 @@
 
 # Glacier.Gpu
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![.NET 10](https://img.shields.io/badge/.NET-10.0-purple.svg)](https://dotnet.microsoft.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-0891b2.svg)](LICENSE)
+[![.NET 10+](https://img.shields.io/badge/.NET-10%2B-512bd4.svg)](https://dotnet.microsoft.com/)
 [![Native AOT](https://img.shields.io/badge/Native%20AOT-Ready-brightgreen.svg)](https://learn.microsoft.com/dotnet/core/deploying/native-aot/)
 [![NuGet Version](https://img.shields.io/nuget/v/Glacier.Gpu.svg)](https://www.nuget.org/packages/Glacier.Gpu/)
+[![Website](https://img.shields.io/badge/Website-glaciersoftware.dev-06b6d4.svg)](https://glaciersoftware.dev/)
 
-`Glacier.Gpu` is a bare-metal GPU execution and device-memory library written in pure C# for .NET 10.
+`Glacier.Gpu` is a bare-metal GPU execution and device-memory library written in pure C# for .NET 10+.
 
 It talks directly to installed OS graphics and compute drivers—NVIDIA CUDA (`nvcuda.dll` / `libcuda.so.1`), Direct3D 12 Compute, DirectML, Vulkan 1.3, and AMD HIP (`amdhip64.dll`)—so C# applications can allocate GPU or zero-copy APU memory, dispatch custom compute kernels, replay CUDA Graphs, and coordinate dual-GPU workloads without requiring a CUDA Toolkit or C++ runtime install.
 
