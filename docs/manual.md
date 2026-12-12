@@ -153,7 +153,10 @@ d3d12.DownloadBuffer<float>(devBuf, zeroCopy.Span);
   ```
 - `D3D12ComputeEngine.GetOrCreateRingBuffer` throws `NotSupportedException`; use `DispatchHlsl`, `DispatchPrecompiledShader`, or `MeasureCommandListDispatchLatency` instead.
 
-### Apple Silicon Metal (`osx-arm64` M1–M6 & A18)
+### Apple Silicon Metal (`osx-arm64` M1–M6 & A18 — experimental, not yet run on Apple hardware)
+
+> [!NOTE]
+> `MetalDriver` and `MetalComputeEngine` are **experimental — not yet run on Apple hardware**. Use a mock `IMetalRuntime` on Windows or Linux CI hosts.
 
 1. Check availability with `GpuEngineFactory.HasMetal` or create `MetalComputeEngine`:
    ```csharp
@@ -166,8 +169,11 @@ d3d12.DownloadBuffer<float>(devBuf, zeroCopy.Span);
        metal.DispatchVectorAdd(a, b, c, 4);
    }
    ```
-2. On Apple Silicon (`osx-arm64`), run `dotnet test Glacier.Gpu.slnx -c Release` to execute against `/System/Library/Frameworks/Metal.framework/Metal`.
-3. On Windows/Linux CI hosts, inject a mock `IMetalRuntime` into `new MetalComputeEngine(mockRuntime)` to test MSL pipeline caching and shared buffer dispatch without Apple hardware.
+2. On Windows/Linux CI hosts, pass a mock `IMetalRuntime` to `new MetalComputeEngine(mockRuntime)` to test MSL pipeline caching and shared buffer dispatch without Apple hardware.
+3. **Validate on a Mac:**
+   - Run `dotnet test Glacier.Gpu.slnx -c Release` on an `osx-arm64` Apple Silicon Mac.
+   - Compile each built-in kernel in `MetalKernelSources` with `xcrun -sdk macosx metal` to verify Metal compiler acceptance.
+   - Run `Glacier.Gpu.Benchmarks` on Apple Silicon and replace mock dispatch numbers with M6 GPU measurements.
 
 ---
 

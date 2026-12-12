@@ -75,11 +75,20 @@ Workload: `500` sequential `16 KB` alloc/free cycles (`vkAllocateMemory` vs `Vul
 
 ## 6. DirectML Graph Delegate & Metal Dispatch (`BenchmarkDotNet v0.15.8 ShortRun`)
 
+> [!NOTE]
+> The Apple Silicon Metal backend is **experimental — not yet run on Apple hardware**. Metal numbers below use `mock runtime — measures managed dispatch overhead only, not GPU performance`.
+
 Reproduce with `dotnet run --project benchmarks/Glacier.Gpu.Benchmarks/Glacier.Gpu.Benchmarks.csproj -c Release -- --job short --filter *MetalAndDirectMlBenchmarks*`:
 
 | Method | Scope | Mean | StdDev | Allocated |
 | :--- | :--- | ---: | ---: | ---: |
 | `DirectMlGraphDelegate` Build+Compile | `GEMM + ElementWiseAdd + ReLU` | `679.0 ns` | `134.05 ns` | `2,352 B` |
 | `DirectMlGraphDelegate` Execute Fallback | `64x128 * 128x64` (`GEMM + Add + ReLU`) | `435.202 us` | `11.862 us` | `50,128 B` |
-| `MetalComputeEngine` Mock `DispatchVectorAdd` | `4,096` floats (command encode + submit) | `258.1 ns` | `4.06 ns` | `80 B` |
-| `MetalComputeEngine` Mock `DispatchGemm` | `32x32` tiled GEMM encode + submit | `852.9 ns` | `4.91 ns` | `80 B` |
+| `MetalComputeEngine` `DispatchVectorAdd` | `mock runtime — measures managed dispatch overhead only, not GPU performance` (`4,096` floats) | `258.1 ns` | `4.06 ns` | `80 B` |
+| `MetalComputeEngine` `DispatchGemm` | `mock runtime — measures managed dispatch overhead only, not GPU performance` (`32x32`) | `852.9 ns` | `4.91 ns` | `80 B` |
+
+### Validate on a Mac
+
+1. Run `dotnet test Glacier.Gpu.slnx -c Release` on an `osx-arm64` Apple Silicon host.
+2. Compile the built-in MSL shaders (`MetalKernelSources`) with `xcrun -sdk macosx metal` to confirm clean Air/metallib output.
+3. Replace the mock runtime rows above with real Apple Silicon (M6) hardware measurements.

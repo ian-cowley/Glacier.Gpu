@@ -53,7 +53,7 @@ Captures repeating kernel chains on non-blocking CUDA streams using `cuStreamBeg
 
 ---
 
-## 5. Apple Silicon Metal (`MetalDriver`, `IMetalRuntime`, `MetalComputeEngine`)
+## 5. Apple Silicon Metal (`MetalDriver`, `IMetalRuntime`, `MetalComputeEngine` — experimental, not yet run on Apple hardware)
 
 ```mermaid
 %%{init: {'theme': 'dark', 'themeVariables': { 'darkMode': true }}}%%
