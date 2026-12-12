@@ -181,12 +181,13 @@ public unsafe class HardeningAndIntegrationTests
     }
 
     [Fact]
-    public void BackendHonesty_DirectMlObsoleteAndAmdZeroCopyThrow()
+    public void BackendHonesty_DirectMlGraphDelegateAndAmdZeroCopyThrow()
     {
-#pragma warning disable CS0618
-        var obsoleteAttr = typeof(DirectMlEngine).GetCustomAttribute<ObsoleteAttribute>();
-#pragma warning restore CS0618
-        Assert.NotNull(obsoleteAttr);
+        using var dml = new DirectMlEngine(adapterIndex: -1, DirectMlAdapterPreference.AutoNpuFirst, allowSoftwareFallback: true);
+        dml.Initialize();
+        Assert.True(dml.IsInitialized);
+        using var delegateObj = dml.CreateGraphDelegate(allowSoftwareFallback: true);
+        Assert.NotNull(delegateObj);
 
         using var amd = new AmdRdnaEngine();
         Assert.Throws<NotSupportedException>(() => amd.TestZeroCopyDirectAccess());

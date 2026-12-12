@@ -10,7 +10,7 @@
 
 `Glacier.Gpu` is a bare-metal GPU execution and device-memory library written in pure C# for .NET 10+.
 
-It talks directly to installed OS graphics and compute drivers—NVIDIA CUDA (`nvcuda.dll` / `libcuda.so.1`), Direct3D 12 Compute, DirectML, Vulkan 1.3, and AMD HIP (`amdhip64.dll`)—so C# applications can allocate GPU or zero-copy APU memory, dispatch custom compute kernels, replay CUDA Graphs, and coordinate dual-GPU workloads without requiring a CUDA Toolkit or C++ runtime install.
+It talks directly to installed OS graphics and compute drivers—NVIDIA CUDA (`nvcuda.dll` / `libcuda.so.1`), Apple Silicon Metal (`/System/Library/Frameworks/Metal.framework/Metal`), Direct3D 12 Compute, DirectML NPU/GPU graphs, Vulkan 1.3, and AMD HIP (`amdhip64.dll`)—so C# applications can allocate GPU or zero-copy UMA memory, dispatch custom compute kernels, replay CUDA Graphs, and coordinate dual-GPU workloads without requiring a CUDA Toolkit or C++ runtime install.
 
 ## Install
 
@@ -45,7 +45,8 @@ if (d3d != null)
 | :--- | :--- | :--- |
 | **Hardware Discovery** | Probes NVIDIA CUDA, AMD HIP, Direct3D 12, DirectML, and Vulkan adapters | `GpuEngineFactory`, `IGpuEngine`, `GpuDeviceInfo`, `DirectMlDriver` |
 | **NVIDIA CUDA & Graphs** | PTX/SASS loading (`ptxas.exe` or driver JIT), persistent ring buffer, multi-stream CUDA Graph capture | `NvidiaSassEngine`, `PersistentRingBuffer`, `GpuWorkTask`, `CudaGraphExecutor` |
-| **Direct3D 12 Compute & DirectML** | HLSL and precompiled DXBC compute dispatch, device buffers, zero-copy upload heaps, DirectML probe | `D3D12ComputeEngine`, `DirectMlEngine` |
+| **Apple Silicon Metal (`osx-arm64`)** | Pure C# `LibraryImport` ObjC trampolines, `MTLStorageModeShared` UMA zero-copy buffers, runtime MSL compilation, M1–M6 & A18 detection, and mockable `IMetalRuntime` harness | `MetalDriver`, `IMetalRuntime`, `MetalComputeEngine`, `MetalKernelSources` |
+| **Direct3D 12 Compute & DirectML NPU** | HLSL/DXBC compute dispatch plus `DirectMlGraphDelegate` (`GEMM`, `Convolution`, `ElementWiseAdd`, `ReLU`, `GELU`, NPU/GPU selection, safe fallback) | `D3D12ComputeEngine`, `DirectMlEngine`, `DirectMlGraphDelegate`, `DirectMlGraphBuilder` |
 | **Vulkan 1.3 Compute & BDA** | SPIR-V pipeline creation (`VkPipelineCache`), `VulkanMegaArena` 2 MiB slab sub-allocator, `VK_KHR_buffer_device_address` zero-descriptor push-constant dispatch (with descriptor-set fallback), `VulkanCommandBatch`, Wave32 / `CoopMatrix` (`VK_KHR_cooperative_matrix` F16/I8) / `dp4a` probing, 32 MB persistent staging | `VulkanEngine`, `VulkanContext`, `VulkanMegaArena`, `VulkanBufferSlice`, `VulkanCommandBatch`, `VulkanDeviceBuffer`, `VulkanComputePipeline` |
 | **AMD HIP & Dual-GPU Overlap** | Host-mapped `hipHostMalloc` DMA buffers and concurrent NVIDIA + AMD execution | `AmdRdnaEngine`, `HeterogeneousEngine`, `UnifiedMemoryBlock<T>`, `GpuBuffer<T>` |
 | **Compilation & `Glacier.Compute` Bridge** | PTX normalization, kernel caching, and in-memory PTX/SPIR-V/DXBC builders | `KernelCompiler`, `KernelCache`, `KernelSources`, `GlacierComputeBridge` |
@@ -53,7 +54,8 @@ if (d3d != null)
 ## Platform & Compatibility
 
 - Targets `.NET 10` (`<IsAotCompatible>true</IsAotCompatible>`, `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>`).
-- Windows supports Direct3D 12, DirectML, NVIDIA CUDA (`nvcuda.dll`), AMD HIP (`amdhip64.dll`), and Vulkan (`vulkan-1.dll`). Linux supports NVIDIA CUDA (`libcuda.so.1`) and Vulkan (`libvulkan.so.1`).
+- Windows supports Direct3D 12, DirectML (`DirectMlGraphDelegate` NPU/GPU + software fallback), NVIDIA CUDA (`nvcuda.dll`), AMD HIP (`amdhip64.dll`), and Vulkan (`vulkan-1.dll`). Linux supports NVIDIA CUDA (`libcuda.so.1`) and Vulkan (`libvulkan.so.1`). macOS (`osx-arm64`) and iOS support Apple Silicon Metal (`MetalComputeEngine`).
+- Run on Apple Silicon Macs with `dotnet test Glacier.Gpu.slnx -c Release` or publish Native AOT with `dotnet publish -r osx-arm64 -c Release`.
 - `AmdRdnaEngine` handles HIP zero-copy host-mapped buffers and `hipMemcpy` DMA diagnostics; use `D3D12ComputeEngine` or `VulkanEngine` to execute compute shaders on AMD Radeon devices.
 - `D3D12ComputeEngine` submits WDDM command lists (`GetOrCreateRingBuffer` throws `NotSupportedException`).
 
@@ -72,6 +74,9 @@ Measured with `dotnet run --project benchmarks/Glacier.Gpu.Benchmarks/Glacier.Gp
 | **Vulkan `VulkanMegaArena` (2 MiB slab, 500x 16 KB)** | RTX 4060 / Radeon 890M | **0.102 us** (`7,893x`) / **0.090 us** (`6,514x`) vs `vkAllocateMemory` (`801.96 / 587.60 us`) |
 | **Vulkan BDA Zero-Desc & 16x `VulkanCommandBatch`** | RTX 4060 / Radeon 890M | **0 B/op**: **87.89 / 73.07 us** single (`3.27x / 1.04x`), **11.21 / 6.75 us/k** batched (`25.65x / 11.22x`) |
 | **Heterogeneous Concurrent Execution** | RTX 4060 + Radeon 890M | **128.65 ms** total (`13.43 TFLOPS` + `36.58 GB/s`) |
+| **DirectML Graph Build+Compile (`ShortRun`)** | CPU Host (`GEMM + Add + ReLU`) | **679.0 ns** (`2,352 B` alloc) |
+| **DirectML Graph Fallback (`64x128x64`)** | CPU Fallback (`GEMM + Add + ReLU`) | **435.202 us** (`50,128 B` alloc) |
+| **Metal `DispatchVectorAdd` / `DispatchGemm`** | Mock `IMetalRuntime` (`4096` / `32x32`) | **258.1 ns** / **852.9 ns** (`80 B` alloc) |
 
 See [docs/benchmarks.md](docs/benchmarks.md) for all adapter metrics and `DispatchBenchmarks`.
 
@@ -80,7 +85,7 @@ See [docs/benchmarks.md](docs/benchmarks.md) for all adapter metrics and `Dispat
 - [User Manual](docs/manual.md) — hardware discovery, CUDA Graphs, PersistentRingBuffer, D3D12 HLSL/DXBC, Vulkan compute, PTX compilation, and TDR troubleshooting
 - [Architecture](docs/architecture.md) — driver bindings, 64-byte ring descriptors, Vyukov turn-lease synchronization, heap staging heuristics, and constraints
 - [Benchmarks](docs/benchmarks.md) — full physical hardware telemetry across CUDA, D3D12, HIP, and Vulkan
-- [Changelog](CHANGELOG.md) — release history (`v1.2.2` – `v1.3.0`)
+- [Changelog](CHANGELOG.md) — release history (`v1.2.2` – `v1.4.0`)
 
 ## License & Credits
 

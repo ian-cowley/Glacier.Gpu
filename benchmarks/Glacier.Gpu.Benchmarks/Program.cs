@@ -1,14 +1,20 @@
 using System;
+using System.Linq;
 using BenchmarkDotNet.Running;
 using Glacier.Gpu.Benchmarks;
 
 Console.WriteLine("Glacier.Gpu Benchmarks Runner");
 Console.WriteLine("=============================");
 
-if (args.Length > 0 && args[0].Equals("--bdn", StringComparison.OrdinalIgnoreCase))
+if (args.Length > 0 && (args.Contains("--bdn", StringComparer.OrdinalIgnoreCase) ||
+                        args.Contains("--filter", StringComparer.OrdinalIgnoreCase) ||
+                        args.Contains("--job", StringComparer.OrdinalIgnoreCase)))
 {
-    BenchmarkRunner.Run<DispatchBenchmarks>();
+    string[] bdnArgs = args.Where(a => !a.Equals("--bdn", StringComparison.OrdinalIgnoreCase)).ToArray();
+    BenchmarkSwitcher.FromAssembly(typeof(DispatchBenchmarks).Assembly).Run(bdnArgs);
+    return;
 }
+
 // Run Real-World Impact Benchmarks (Tokens/sec, VRAM Ceilings, Wave32 vs Wave64)
 RealWorldBenchmarks.RunAll();
 

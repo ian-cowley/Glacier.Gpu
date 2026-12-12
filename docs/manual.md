@@ -26,7 +26,7 @@ dotnet add package Glacier.Gpu
 
 ## 2. Hardware Discovery (`GpuEngineFactory`)
 
-Check hardware availability flags (`HasNvidiaGpu`, `HasAmdGpu`, `HasDirectMl`, `HasIntelGpu`, `HasD3D12`, `HasVulkan`, `HasAmdD3D12`) or instantiate engines automatically:
+Check hardware availability flags (`HasNvidiaGpu`, `HasAmdGpu`, `HasDirectMl`, `HasIntelGpu`, `HasD3D12`, `HasVulkan`, `HasAmdD3D12`) or create engines automatically:
 
 ```csharp
 using Glacier.Gpu.Common;
@@ -135,7 +135,39 @@ d3d12.DownloadBuffer<float>(devBuf, zeroCopy.Span);
 ```
 
 - Inspect WDDM adapters directly via `DirectMlDriver.GetAdapters()` (`DxgiAdapterInfo`) or `DirectMlEngine`.
+- Build and execute operator graphs across NPU/GPU adapters or software fallback using `DirectMlGraphDelegate`:
+  ```csharp
+  using Glacier.Gpu.Drivers;
+  using Glacier.Gpu.Engines;
+
+  var graph = DirectMlGraphDelegate.CreateBuilder()
+      .AddInput("x", 4, 16)
+      .AddInput("w", 16, 8)
+      .AddGemm("x", "w", "y")
+      .AddActivationRelu("y", "out")
+      .Build("out");
+
+  using var dml = new DirectMlGraphDelegate(DirectMlAdapterPreference.AutoNpuFirst, allowSoftwareFallback: true);
+  using var compiled = dml.Compile(graph);
+  var outputs = compiled.Execute(inputs);
+  ```
 - `D3D12ComputeEngine.GetOrCreateRingBuffer` throws `NotSupportedException`; use `DispatchHlsl`, `DispatchPrecompiledShader`, or `MeasureCommandListDispatchLatency` instead.
+
+### Apple Silicon Metal (`osx-arm64` M1–M6 & A18)
+
+1. Check availability with `GpuEngineFactory.HasMetal` or create `MetalComputeEngine`:
+   ```csharp
+   using var metal = GpuEngineFactory.TryCreateMetalEngine();
+   if (metal != null)
+   {
+       using var a = metal.AllocateSharedBuffer<float>([1f, 2f, 3f, 4f]);
+       using var b = metal.AllocateSharedBuffer<float>([10f, 20f, 30f, 40f]);
+       using var c = metal.AllocateSharedBuffer<float>(4);
+       metal.DispatchVectorAdd(a, b, c, 4);
+   }
+   ```
+2. On Apple Silicon (`osx-arm64`), run `dotnet test Glacier.Gpu.slnx -c Release` to execute against `/System/Library/Frameworks/Metal.framework/Metal`.
+3. On Windows/Linux CI hosts, inject a mock `IMetalRuntime` into `new MetalComputeEngine(mockRuntime)` to test MSL pipeline caching and shared buffer dispatch without Apple hardware.
 
 ---
 

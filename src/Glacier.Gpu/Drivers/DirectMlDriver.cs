@@ -1,3 +1,8 @@
+// <copyright file="DirectMlDriver.cs" company="Glacier High-Performance Ecosystem">
+// Copyright (c) 2026 Ian Cowley. All rights reserved.
+// Licensed under the MIT License.
+// </copyright>
+
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
@@ -7,8 +12,23 @@ using System.Runtime.Versioning;
 namespace Glacier.Gpu.Drivers;
 
 /// <summary>
+/// Adapter selection policy for <see cref="DirectMlDriver"/> and <see cref="Engines.DirectMlEngine"/>.
+/// </summary>
+public enum DirectMlAdapterPreference
+{
+    /// <summary>Prefer hardware NPU first, then Intel/AMD/NVIDIA GPU adapters.</summary>
+    AutoNpuFirst = 0,
+    /// <summary>Select only dedicated NPU / Neural Processing adapters.</summary>
+    NpuOnly = 1,
+    /// <summary>Prefer discrete/integrated GPU adapters over NPUs.</summary>
+    GpuOnly = 2,
+    /// <summary>Use an explicit DXGI adapter index.</summary>
+    ExplicitIndex = 3
+}
+
+/// <summary>
 /// Direct hardware adapter discovery for Microsoft DirectML (DirectML.dll) and DirectX 12 (d3d12.dll).
-/// Native Windows GPU compute probe for AMD Radeon, Intel Arc/Xe, and NVIDIA GPUs.
+/// Native Windows GPU &amp; NPU compute probe for Qualcomm Hexagon NPU, Intel AI Boost / Arc / Xe, AMD XDNA / Radeon, and NVIDIA GPUs.
 /// Uses Native AOT-safe DXGI enumeration without reflection or RCWs.
 /// </summary>
 public static class DirectMlDriver
@@ -33,7 +53,25 @@ public static class DirectMlDriver
         }
     });
 
+    private static readonly Lazy<bool> _supportsCreateDevice1 = new(() =>
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            if (!NativeLibrary.TryLoad(DirectMlLib, out IntPtr hDml) || hDml == IntPtr.Zero)
+                return false;
+            return NativeLibrary.TryGetExport(hDml, "DMLCreateDevice1", out _);
+        }
+        catch
+        {
+            return false;
+        }
+    });
+
     public static bool IsAvailable() => _isAvailable.Value;
+
+    /// <summary>Gets whether <c>DirectML.dll</c> exports <c>DMLCreateDevice1</c> (DirectML 1.2+ graph support).</summary>
+    public static bool SupportsDirectMlGraphApi => _supportsCreateDevice1.Value;
 
     public sealed record DxgiAdapterInfo
     {
@@ -43,9 +81,11 @@ public static class DirectMlDriver
         public ulong DedicatedVramBytes { get; init; }
         public ulong SharedSystemMemoryBytes { get; init; }
         public bool IsIntegrated { get; init; }
+        public bool IsNpu { get; init; }
         public bool IsIntel => VendorId == 0x8086;
         public bool IsAmd => VendorId == 0x1002;
         public bool IsNvidia => VendorId == 0x10DE;
+        public bool IsQualcomm => VendorId == 0x5143 || VendorId == 0x4D4F4351;
     }
 
     private static readonly Lazy<List<DxgiAdapterInfo>> _adapters = new(EnumerateAdapters);
@@ -54,12 +94,22 @@ public static class DirectMlDriver
 
     public static bool HasHardwareAdapter => GetAdapters().Count > 0;
 
+    public static bool HasNpu
+    {
+        get
+        {
+            foreach (var a in GetAdapters())
+                if (a.IsNpu) return true;
+            return false;
+        }
+    }
+
     public static bool HasIntelGpu
     {
         get
         {
             foreach (var a in GetAdapters())
-                if (a.IsIntel) return true;
+                if (a.IsIntel && !a.IsNpu) return true;
             return false;
         }
     }
@@ -69,7 +119,7 @@ public static class DirectMlDriver
         get
         {
             foreach (var a in GetAdapters())
-                if (a.IsAmd) return true;
+                if (a.IsAmd && !a.IsNpu) return true;
             return false;
         }
     }
@@ -89,6 +139,85 @@ public static class DirectMlDriver
         foreach (var a in GetAdapters())
             if (a.VendorId == vendorId) return a;
         return null;
+    }
+
+    /// <summary>
+    /// Classifies whether an adapter description identifies an NPU / Neural Processing accelerator.
+    /// </summary>
+    public static bool IsNpuDescription(string? description)
+    {
+        if (string.IsNullOrWhiteSpace(description))
+            return false;
+
+        string lower = description.ToLowerInvariant();
+        return lower.Contains("npu", StringComparison.Ordinal) ||
+               lower.Contains("ai boost", StringComparison.Ordinal) ||
+               lower.Contains("neural", StringComparison.Ordinal) ||
+               lower.Contains("hexagon", StringComparison.Ordinal) ||
+               lower.Contains("xdna", StringComparison.Ordinal) ||
+               lower.Contains("ryzen ai", StringComparison.Ordinal) ||
+               lower.Contains("ipu", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Selects the optimal adapter from <paramref name="adapters"/> according to <paramref name="preference"/>.
+    /// </summary>
+    public static DxgiAdapterInfo? SelectAdapter(
+        IReadOnlyList<DxgiAdapterInfo> adapters,
+        DirectMlAdapterPreference preference = DirectMlAdapterPreference.AutoNpuFirst,
+        int explicitIndex = -1)
+    {
+        ArgumentNullException.ThrowIfNull(adapters);
+        if (adapters.Count == 0)
+            return null;
+
+        if (explicitIndex >= 0)
+        {
+            for (int i = 0; i < adapters.Count; i++)
+            {
+                if (adapters[i].Index == explicitIndex)
+                    return adapters[i];
+            }
+            if (explicitIndex < adapters.Count)
+                return adapters[explicitIndex];
+            return null;
+        }
+
+        if (preference == DirectMlAdapterPreference.ExplicitIndex)
+            return null;
+
+        if (preference == DirectMlAdapterPreference.NpuOnly)
+        {
+            for (int i = 0; i < adapters.Count; i++)
+            {
+                if (adapters[i].IsNpu)
+                    return adapters[i];
+            }
+            return null;
+        }
+
+        if (preference == DirectMlAdapterPreference.AutoNpuFirst)
+        {
+            for (int i = 0; i < adapters.Count; i++)
+            {
+                if (adapters[i].IsNpu)
+                    return adapters[i];
+            }
+        }
+
+        for (int i = 0; i < adapters.Count; i++)
+        {
+            if (!adapters[i].IsNpu && (adapters[i].IsIntel || adapters[i].IsAmd))
+                return adapters[i];
+        }
+
+        for (int i = 0; i < adapters.Count; i++)
+        {
+            if (!adapters[i].IsNpu)
+                return adapters[i];
+        }
+
+        return adapters[0];
     }
 
     private static List<DxgiAdapterInfo> EnumerateAdapters()
@@ -119,9 +248,14 @@ public static class DirectMlDriver
                     string lower = descStr.ToLowerInvariant();
                     ulong dedicatedVram = (ulong)desc.DedicatedVideoMemory;
                     ulong sharedMem = (ulong)desc.SharedSystemMemory;
-                    bool isIntegrated = lower.Contains("graphics") || lower.Contains("890m") ||
-                                        lower.Contains("780m") || lower.Contains("680m") ||
-                                        lower.Contains("iris") || lower.Contains("uhd") ||
+                    bool isNpu = IsNpuDescription(descStr);
+                    bool isIntegrated = isNpu ||
+                                        lower.Contains("graphics", StringComparison.Ordinal) ||
+                                        lower.Contains("890m", StringComparison.Ordinal) ||
+                                        lower.Contains("780m", StringComparison.Ordinal) ||
+                                        lower.Contains("680m", StringComparison.Ordinal) ||
+                                        lower.Contains("iris", StringComparison.Ordinal) ||
+                                        lower.Contains("uhd", StringComparison.Ordinal) ||
                                         (dedicatedVram == 0 && sharedMem > 0);
 
                     list.Add(new DxgiAdapterInfo
@@ -131,7 +265,8 @@ public static class DirectMlDriver
                         VendorId = (uint)desc.VendorId,
                         DedicatedVramBytes = dedicatedVram,
                         SharedSystemMemoryBytes = sharedMem,
-                        IsIntegrated = isIntegrated
+                        IsIntegrated = isIntegrated,
+                        IsNpu = isNpu
                     });
                 }
             }

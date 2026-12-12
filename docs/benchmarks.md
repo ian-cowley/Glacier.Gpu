@@ -70,3 +70,16 @@ Workload: `500` sequential `16 KB` alloc/free cycles (`vkAllocateMemory` vs `Vul
 | :--- | :--- | :--- | :--- |
 | **NVIDIA RTX 4060 Laptop** | `Sg=32 [32..32], ReqSg32=True, BDA=True, CoopMat(F16=True, I8=False)` | `801.96 us` -> **0.102 us/buf** (**7,893.3x**) | `287.47 us (424 B)` -> **87.89 us (0 B, 3.27x)** -> **11.21 us/k (1 B/batch, 25.65x)** |
 | **AMD Radeon 890M** | `Sg=64 [32..64], ReqSg32=True, BDA=True, CoopMat(F16=True, I8=True)` | `587.60 us` -> **0.090 us/buf** (**6,514.4x**) | `75.75 us (424 B)` -> **73.07 us (0 B, 1.04x)** -> **6.75 us/k (1 B/batch, 11.22x)** |
+
+---
+
+## 6. DirectML Graph Delegate & Metal Dispatch (`BenchmarkDotNet v0.15.8 ShortRun`)
+
+Reproduce with `dotnet run --project benchmarks/Glacier.Gpu.Benchmarks/Glacier.Gpu.Benchmarks.csproj -c Release -- --job short --filter *MetalAndDirectMlBenchmarks*`:
+
+| Method | Scope | Mean | StdDev | Allocated |
+| :--- | :--- | ---: | ---: | ---: |
+| `DirectMlGraphDelegate` Build+Compile | `GEMM + ElementWiseAdd + ReLU` | `679.0 ns` | `134.05 ns` | `2,352 B` |
+| `DirectMlGraphDelegate` Execute Fallback | `64x128 * 128x64` (`GEMM + Add + ReLU`) | `435.202 us` | `11.862 us` | `50,128 B` |
+| `MetalComputeEngine` Mock `DispatchVectorAdd` | `4,096` floats (command encode + submit) | `258.1 ns` | `4.06 ns` | `80 B` |
+| `MetalComputeEngine` Mock `DispatchGemm` | `32x32` tiled GEMM encode + submit | `852.9 ns` | `4.91 ns` | `80 B` |

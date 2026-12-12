@@ -179,6 +179,10 @@ public sealed unsafe class GpuBuffer<T> : IDisposable where T : unmanaged
             {
                 CopyFromHostCuda(pHost, stream);
             }
+            else if (_deviceType == GpuDeviceType.AppleSiliconMetal && _devicePointer != IntPtr.Zero)
+            {
+                Buffer.MemoryCopy(pHost, (void*)_devicePointer, _sizeInBytes, _sizeInBytes);
+            }
             else
             {
                 throw new NotSupportedException($"Direct host copy not supported for device type {_deviceType}.");
@@ -219,6 +223,10 @@ public sealed unsafe class GpuBuffer<T> : IDisposable where T : unmanaged
             {
                 CopyToHostCuda(pHost, stream);
             }
+            else if (_deviceType == GpuDeviceType.AppleSiliconMetal && _devicePointer != IntPtr.Zero)
+            {
+                Buffer.MemoryCopy((void*)_devicePointer, pHost, _sizeInBytes, _sizeInBytes);
+            }
             else
             {
                 throw new NotSupportedException($"Direct host download not supported for device type {_deviceType}.");
@@ -258,6 +266,11 @@ public sealed unsafe class GpuBuffer<T> : IDisposable where T : unmanaged
         if (_deviceType == GpuDeviceType.NvidiaDiscrete && source.DeviceType == GpuDeviceType.NvidiaDiscrete)
         {
             CopyFromDeviceCuda(source, stream);
+        }
+        else if (_deviceType == GpuDeviceType.AppleSiliconMetal && source.DeviceType == GpuDeviceType.AppleSiliconMetal
+                 && _devicePointer != IntPtr.Zero && source.DevicePointer != IntPtr.Zero)
+        {
+            Buffer.MemoryCopy((void*)source.DevicePointer, (void*)_devicePointer, _sizeInBytes, _sizeInBytes);
         }
         else
         {

@@ -6,12 +6,12 @@
 Glacier.Gpu
 ├── Factory/       GpuEngineFactory capability probes and adapter selection
 ├── Common/        IGpuEngine, GpuDeviceInfo, GpuBuffer<T>, UnifiedMemoryBlock<T>
-├── Drivers/       Native AOT bindings: CuDriver, HipDriver, VulkanDriver, DirectMlDriver, NativeDriverResolver
+├── Drivers/       Native AOT bindings: CuDriver, HipDriver, VulkanDriver, MetalDriver, IMetalRuntime, DirectMlDriver, NativeDriverResolver
 ├── Compilation/   KernelCompiler (ptxas / PTX JIT), KernelCache, KernelSources, GlacierComputeBridge
 ├── RingBuffer/    PersistentRingBuffer (Vyukov sequence turn lease) and 64-byte GpuWorkTask
 └── Engines/       NvidiaSassEngine, CudaGraphExecutor, AmdRdnaEngine, D3D12ComputeEngine,
-                   DirectMlEngine, VulkanContext/VulkanEngine, VulkanMegaArena,
-                   VulkanCommandBatch, HeterogeneousEngine
+                   DirectMlEngine, DirectMlGraphDelegate, MetalComputeEngine, VulkanContext/VulkanEngine,
+                   VulkanMegaArena, VulkanCommandBatch, HeterogeneousEngine
 ```
 
 ---
@@ -50,3 +50,32 @@ Captures repeating kernel chains on non-blocking CUDA streams using `cuStreamBeg
 - **Staging Selection:** When `MaxDeviceLocalHeapBytes > 2 * MaxHostVisibleDeviceLocalHeapBytes` (such as discrete GPUs behind a 256 MB BAR or D3D12-wrapped adapters reporting `0 MB` host-visible `DEVICE_LOCAL`), `PreferDeviceLocalStaging` becomes `true` and weight uploads copy through a reusable staging buffer (clamped between `DefaultMinStagingBytes = 4 MB` and `DefaultMaxStagingBytes = 32 MB`) via `vkCmdCopyBuffer`. On unified-memory APUs where host-visible VRAM equals total VRAM, buffers map directly without staging copies (`PreferDeviceLocalStaging = false`).
 - **`VulkanMegaArena` & `VulkanBufferSlice`:** Sub-allocates `2 MiB`-aligned (`HugePageAlignment`) slices from `64 MiB` (`DefaultSlabBytes`) slabs, eliminating per-buffer `vkCreateBuffer`/`vkAllocateMemory`/`vkMapMemory` calls and GTT/VRAM page-table fragmentation.
 - **Zero-Descriptor BDA Dispatch & `VulkanCommandBatch`:** `CreateBdaComputePipeline` / `TryCreateBdaComputePipeline` compile `VkPipelineCache`-cached pipelines with zero descriptor sets (`UsesBufferDeviceAddress = true`), passing `ulong DeviceAddress` values via push constants (`DispatchComputeBda`) with clean descriptor-set fallback when BDA is absent. `VulkanCommandBatch` records multiple BDA or indirect dispatches separated by `BarrierCompute()`, `BarrierHostRead()`, or `BarrierTransferToCompute()` into a single reusable command buffer and fence (`SubmitAndWait`).
+
+---
+
+## 5. Apple Silicon Metal (`MetalDriver`, `IMetalRuntime`, `MetalComputeEngine`)
+
+```mermaid
+%%{init: {'theme': 'dark', 'themeVariables': { 'darkMode': true }}}%%
+flowchart LR
+    Engine["MetalComputeEngine (IGpuEngine)"] --> Runtime["IMetalRuntime (Native or Mock)"]
+    Runtime -->|macOS / iOS Guard| Driver["MetalDriver (LibraryImport libobjc + Metal.framework)"]
+    Engine -->|MTLStorageModeShared| UMA["Zero-Copy GpuBuffer / UnifiedMemoryBlock"]
+    Engine -->|Runtime MSL Compile| PSO["Cached MTLComputePipelineState"]
+    Engine -->|Encode & Submit| Queue["MTLCommandQueue -> CommandBuffer -> ComputeEncoder"]
+
+    style Engine fill:#1f6feb,stroke:#58a6ff,color:#ffffff
+    style UMA fill:#238636,stroke:#3fb950,color:#ffffff
+    style Driver fill:#8957e5,stroke:#bc8cff,color:#ffffff
+    style Queue fill:#1f6feb,stroke:#58a6ff,color:#ffffff
+```
+
+- **ARM64 / x64 ABI Safety:** `MetalDriver` calls `objc_msgSend` exclusively through non-variadic typed `[LibraryImport]` trampolines with 1-byte `byte` marshaling for Objective-C `BOOL` and `nuint`/`nint` sizing (`MTLSize`), guarded behind `OperatingSystem.IsMacOS() || OperatingSystem.IsIOS()` and `[MethodImpl(MethodImplOptions.NoInlining)]`.
+- **Zero-Copy UMA & Mockability:** `MetalComputeEngine` allocates `MTLStorageModeShared` buffers mapped into both CPU `Span<T>` and GPU `MTLBuffer` handles, and accepts `IMetalRuntime` so full dispatch and lifecycle paths execute deterministically in CI on Windows/Linux.
+
+---
+
+## 6. DirectML NPU & Graph Delegate (`DirectMlGraphDelegate`)
+
+- `DirectMlDriver` classifies NPU adapters (Qualcomm Hexagon, Intel AI Boost, AMD XDNA / Ryzen AI) via `IsNpuDescription` and selects targets with `DirectMlAdapterPreference` (`AutoNpuFirst`, `NpuOnly`, `GpuOnly`, `ExplicitIndex`).
+- `DirectMlGraphBuilder` validates shapes for `Gemm`, `Convolution` (NCHW with stride, padding, dilation, groups), `ElementWiseAdd` (broadcast), `ActivationRelu`, and `ActivationGelu`, compiling via `DirectMlGraphDelegate` with automatic `SoftwareFallback` when `DirectML.dll` is absent.

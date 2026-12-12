@@ -12,8 +12,8 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>Glacier.Gpu</PackageId>
-    <Version>1.3.0</Version>
-    <PackageReleaseNotes>v1.3.0: Added VkPhysicalDeviceLimits ABI uint alignment, Wave32/Subgroup and VK_KHR_buffer_device_address / VK_KHR_cooperative_matrix capability probing, VkPipelineCache, VulkanMegaArena (2 MiB slab sub-allocator), zero-descriptor push-constant DispatchComputeBda (with descriptor-set fallback), and VulkanCommandBatch.</PackageReleaseNotes>
+    <Version>1.4.0</Version>
+    <PackageReleaseNotes>v1.4.0: Added Apple Silicon Metal backend (MetalDriver LibraryImport bindings for libobjc.A.dylib and Metal.framework, IMetalRuntime, MetalComputeEngine with MTLStorageModeShared zero-copy UMA buffers and built-in MSL kernels, M1-M6 and A18 detection) and upgraded DirectMlDriver/DirectMlEngine with DirectMlGraphDelegate (GEMM, Convolution, ElementWiseAdd, ReLU, GELU, NPU/GPU adapter selection, safe software fallback).</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Heterogeneous Bare-Metal GPU Compute Engine in C# .NET 10 with Glacier.Compute foundational integration. Bypasses CUDA runtime to execute raw SASS machine code, multi-slot persistent ring buffer megakernels on non-blocking streams, Direct3D 12 compute shaders, Vulkan compute, and AMD RDNA zero-copy APU unified memory.</Description>
@@ -21,7 +21,7 @@
     <PackageProjectUrl>https://github.com/ian-cowley/Glacier.Gpu</PackageProjectUrl>
     <RepositoryUrl>https://github.com/ian-cowley/Glacier.Gpu.git</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <PackageTags>gpu;cuda;sass;compute;rocm;hip;rdna;vulkan;d3d12;bare-metal;ring-buffer;high-performance;simd;net10;glacier</PackageTags>
+    <PackageTags>gpu;cuda;sass;metal;apple-silicon;directml;npu;compute;rocm;hip;rdna;vulkan;d3d12;bare-metal;ring-buffer;high-performance;simd;net10;glacier</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 

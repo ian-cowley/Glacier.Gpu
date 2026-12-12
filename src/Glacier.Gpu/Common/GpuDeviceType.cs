@@ -12,5 +12,7 @@ public enum GpuDeviceType
     IntelDiscrete = 4,
     IntelIntegrated = 5,
     DirectMlGeneric = 6,
-    VulkanGeneric = 7
+    VulkanGeneric = 7,
+    AppleSiliconMetal = 8,
+    DirectMlNpu = 9
 }

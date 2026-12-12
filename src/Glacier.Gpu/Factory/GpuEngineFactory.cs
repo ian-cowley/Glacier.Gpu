@@ -17,9 +17,24 @@ public static class GpuEngineFactory
     public static bool HasD3D12 => OperatingSystem.IsWindows() && DirectMlDriver.HasHardwareAdapter;
     public static bool HasVulkan => VulkanContext.IsSupported;
     public static bool HasAmdD3D12 => OperatingSystem.IsWindows() && DirectMlDriver.HasAmdGpu;
+    public static bool HasMetal => MetalDriver.IsAvailable();
+    public static bool HasDirectMlNpu => DirectMlDriver.IsAvailable() && DirectMlDriver.HasNpu;
 
     public static IGpuEngine CreateOptimalEngine()
     {
+        if (HasMetal)
+        {
+            try
+            {
+                var metal = new MetalComputeEngine();
+                metal.Initialize();
+                return metal;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Trace.TraceWarning($"[GpuEngineFactory] MetalComputeEngine unavailable, falling back: {ex.Message}");
+            }
+        }
         if (HasNvidiaGpu && HipDriver.IsAvailable())
         {
             try
@@ -157,7 +172,6 @@ public static class GpuEngineFactory
         }
     }
 
-    [Obsolete("DirectMlEngine is a read-only adapter topology probe without compute dispatch. Use TryCreateD3D12Engine or TryCreateVulkanEngine for GPU compute execution.")]
     public static DirectMlEngine? TryCreateDirectMlEngine(int adapterIndex = -1)
     {
         if (!HasDirectMl) return null;
@@ -166,6 +180,21 @@ public static class GpuEngineFactory
             var dml = new DirectMlEngine(adapterIndex);
             dml.Initialize();
             return dml;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static MetalComputeEngine? TryCreateMetalEngine(int deviceIndex = 0)
+    {
+        if (!HasMetal) return null;
+        try
+        {
+            var metal = new MetalComputeEngine(deviceIndex);
+            metal.Initialize();
+            return metal;
         }
         catch
         {
