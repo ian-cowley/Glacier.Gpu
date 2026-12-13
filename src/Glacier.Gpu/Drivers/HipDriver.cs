@@ -138,11 +138,9 @@ public static unsafe partial class HipDriver
     [LibraryImport(HipLib, EntryPoint = "hipCtxCreate")]
     public static partial int CtxCreate(out IntPtr pctx, uint flags, int dev);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipCtxSetCurrent")]
     public static partial int CtxSetCurrent(IntPtr ctx);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipCtxGetCurrent")]
     public static partial int CtxGetCurrent(out IntPtr pctx);
 
@@ -208,7 +206,6 @@ public static unsafe partial class HipDriver
         }
     }
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipModuleLaunchKernel")]
     public static partial int ModuleLaunchKernel(
         IntPtr f,
@@ -259,7 +256,6 @@ public static unsafe partial class HipDriver
     [LibraryImport(HipLib, EntryPoint = "hipHostFree")]
     public static partial int HostFree(IntPtr ptr);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipHostGetDevicePointer")]
     public static partial int HostGetDevicePointer(out IntPtr devPtr, IntPtr hostPtr, uint flags);
 
@@ -275,23 +271,18 @@ public static unsafe partial class HipDriver
     [LibraryImport(HipLib, EntryPoint = "hipMemcpyDtoD")]
     public static partial int MemcpyDtoD(IntPtr dstDevice, IntPtr srcDevice, nuint byteCount);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipMemcpyHtoDAsync")]
     public static partial int MemcpyHtoDAsync(IntPtr dstDevice, IntPtr srcHost, nuint byteCount, IntPtr hStream);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipMemcpyDtoHAsync")]
     public static partial int MemcpyDtoHAsync(IntPtr dstHost, IntPtr srcDevice, nuint byteCount, IntPtr hStream);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipMemcpyDtoDAsync")]
     public static partial int MemcpyDtoDAsync(IntPtr dstDevice, IntPtr srcDevice, nuint byteCount, IntPtr hStream);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipMemsetD8")]
     public static partial int MemsetD8(IntPtr dstDevice, byte uc, nuint count);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipMemsetD8Async")]
     public static partial int MemsetD8Async(IntPtr dstDevice, byte uc, nuint count, IntPtr hStream);
 
@@ -304,14 +295,12 @@ public static unsafe partial class HipDriver
     [LibraryImport(HipLib, EntryPoint = "hipStreamSynchronize")]
     public static partial int StreamSynchronize(IntPtr stream);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipStreamQuery")]
     public static partial int StreamQuery(IntPtr stream);
 
     [LibraryImport(HipLib, EntryPoint = "hipStreamDestroy")]
     public static partial int StreamDestroy(IntPtr stream);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipStreamWaitEvent")]
     public static partial int StreamWaitEvent(IntPtr hStream, IntPtr hEvent, uint flags = 0);
 
@@ -321,14 +310,12 @@ public static unsafe partial class HipDriver
     [LibraryImport(HipLib, EntryPoint = "hipEventCreateWithFlags")]
     public static partial int EventCreateWithFlags(out IntPtr phEvent, uint flags);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipEventRecord")]
     public static partial int EventRecord(IntPtr hEvent, IntPtr hStream);
 
     [LibraryImport(HipLib, EntryPoint = "hipEventSynchronize")]
     public static partial int EventSynchronize(IntPtr hEvent);
 
-    [SuppressGCTransition]
     [LibraryImport(HipLib, EntryPoint = "hipEventElapsedTime")]
     public static partial int EventElapsedTime(out float pMilliseconds, IntPtr hStart, IntPtr hEnd);
 

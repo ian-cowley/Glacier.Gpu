@@ -656,26 +656,35 @@ public sealed unsafe class AmdRdnaEngine : IGpuEngine
             _initialized = false;
             _hasComputeModule = false;
 
-            if (_ctx != IntPtr.Zero)
+            if (_ctx != IntPtr.Zero || _builtinModule != IntPtr.Zero)
             {
-                HipDriver.CtxSetCurrent(_ctx);
+                ReleaseNativeResources();
             }
+        }
+    }
 
-            if (_builtinModule != IntPtr.Zero)
-            {
-                HipDriver.ModuleUnload(_builtinModule);
-                _builtinModule = IntPtr.Zero;
-                _fnZeroCopyVerify = IntPtr.Zero;
-                _fnVectorAdd = IntPtr.Zero;
-                _fnVectorFma = IntPtr.Zero;
-                _fnWaveGemv = IntPtr.Zero;
-            }
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ReleaseNativeResources()
+    {
+        if (_ctx != IntPtr.Zero)
+        {
+            HipDriver.CtxSetCurrent(_ctx);
+        }
 
-            if (_ctx != IntPtr.Zero)
-            {
-                HipDriver.CtxDestroy(_ctx);
-                _ctx = IntPtr.Zero;
-            }
+        if (_builtinModule != IntPtr.Zero)
+        {
+            HipDriver.ModuleUnload(_builtinModule);
+            _builtinModule = IntPtr.Zero;
+            _fnZeroCopyVerify = IntPtr.Zero;
+            _fnVectorAdd = IntPtr.Zero;
+            _fnVectorFma = IntPtr.Zero;
+            _fnWaveGemv = IntPtr.Zero;
+        }
+
+        if (_ctx != IntPtr.Zero)
+        {
+            HipDriver.CtxDestroy(_ctx);
+            _ctx = IntPtr.Zero;
         }
     }
 }
