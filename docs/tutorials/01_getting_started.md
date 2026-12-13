@@ -1,0 +1,59 @@
+# Getting Started with Glacier.Gpu
+
+This guide walks through installing `Glacier.Gpu`, probing local GPU adapters without a CUDA Toolkit or C++ runtime, and allocating a zero-copy unified memory buffer.
+
+## Prerequisites
+
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) or newer
+- A supported display or compute driver on your host:
+  - Windows: Direct3D 12, DirectML, NVIDIA CUDA (`nvcuda.dll`), AMD HIP (`amdhip64.dll`), or Vulkan (`vulkan-1.dll`)
+  - Linux: NVIDIA CUDA (`libcuda.so.1`), AMD HIP (`libamdhip64.so`), or Vulkan (`libvulkan.so.1`)
+  - macOS (`osx-arm64`): Apple Silicon Metal (`MetalComputeEngine`, experimental)
+
+## Step 1: Add the Package
+
+```bash
+dotnet new console -n GpuQuickStart
+cd GpuQuickStart
+dotnet add package Glacier.Gpu
+```
+
+## Step 2: Probe Adapters & Allocate Zero-Copy Memory
+
+Replace `Program.cs` with the following snippet:
+
+```csharp
+using Glacier.Gpu.Common;
+using Glacier.Gpu.Engines;
+using Glacier.Gpu.Factory;
+
+// 1. Discover hardware and select the optimal execution engine
+using IGpuEngine engine = GpuEngineFactory.CreateOptimalEngine();
+Console.WriteLine($"Active GPU: {engine.DeviceInfo.DeviceName} ({engine.DeviceInfo.Architecture})");
+
+// 2. Allocate host-mapped zero-copy memory on Direct3D 12 when on Windows
+using var d3d = GpuEngineFactory.TryCreateD3D12Engine();
+if (d3d != null)
+{
+    using UnifiedMemoryBlock<float> block = d3d.AllocateZeroCopy<float>(1024);
+    block.Span.Fill(1.0f);
+    Console.WriteLine($"Zero-copy VA: 0x{block.DevicePointer:X16}");
+}
+```
+
+Run it with `dotnet run -c Release`.
+
+## Step 3: Run the Sample & Hardware Tests
+
+From a clone of `Glacier.Gpu`, inspect live multi-vendor adapter discovery, persistent ring dispatch, and zero-copy measurements:
+
+```bash
+dotnet run -c Release --project samples/Glacier.Gpu.Demo/Glacier.Gpu.Demo.csproj
+dotnet test Glacier.Gpu.slnx -c Release
+```
+
+## Next Steps
+
+- Read the [User Manual](../manual.md) for `PersistentRingBuffer`, `CudaGraphExecutor`, `AmdRdnaEngine` HSACO kernels, `VulkanMegaArena`, and TDR troubleshooting.
+- Review [Architecture](../architecture.md) for the 64-byte `GpuWorkTask` descriptor layout and driver isolation rules.
+- Check [Benchmarks](../benchmarks.md) for measured CUDA Graph, HIP, Direct3D 12, DirectML, and Vulkan results.
