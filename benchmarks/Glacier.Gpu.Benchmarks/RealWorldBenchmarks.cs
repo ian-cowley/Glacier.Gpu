@@ -559,8 +559,17 @@ public static unsafe class RealWorldBenchmarks
         if (amd is { IsInitialized: true })
         {
             var (bwGbs, bwMs) = amd.BenchmarkUnifiedBandwidth(sizeMb: 256);
-            Console.WriteLine($"  [AMD HIP {amd.DeviceInfo.DeviceName}]");
+            Console.WriteLine($"  [AMD HIP {amd.DeviceInfo.DeviceName}] ({amd.DeviceInfo.Architecture}, Wave{amd.DeviceInfo.WarpSize}, gcnArch={amd.GcnArchName ?? "unknown"})");
             Console.WriteLine($"    HIP D2D mapped DMA (256 MB) : {bwGbs:F2} GB/s ({bwMs:F2} ms)");
+            if (amd.HasComputeModule)
+            {
+                var (zcUs, zcOk) = amd.TestZeroCopyDirectAccess();
+                var (gemvUs, gemvGbps, gemvOk) = amd.BenchmarkWaveGemv(rows: 1000, cols: 2048, iterations: 50);
+                var (amdTflops, amdFmaMs) = amd.BenchmarkFmaCompute(N: 1_048_576, loopCount: 250);
+                Console.WriteLine($"    HIP Zero-Copy HSACO Kernel  : {zcUs:F2} us (verified={zcOk})");
+                Console.WriteLine($"    HIP Wave{amd.DeviceInfo.WarpSize} GEMV (1000x2048) : {gemvUs:F2} us ({gemvGbps:F2} GB/s, verified={gemvOk})");
+                Console.WriteLine($"    HIP FP32 FMA Compute        : {amdTflops:F2} TFLOPS ({amdFmaMs:F2} ms)");
+            }
         }
         else
         {

@@ -181,7 +181,7 @@ public unsafe class HardeningAndIntegrationTests
     }
 
     [Fact]
-    public void BackendHonesty_DirectMlGraphDelegateAndAmdZeroCopyThrow()
+    public void BackendHonesty_DirectMlGraphDelegateAndUninitializedAmdGuard()
     {
         using var dml = new DirectMlEngine(adapterIndex: -1, DirectMlAdapterPreference.AutoNpuFirst, allowSoftwareFallback: true);
         dml.Initialize();
@@ -190,7 +190,109 @@ public unsafe class HardeningAndIntegrationTests
         Assert.NotNull(delegateObj);
 
         using var amd = new AmdRdnaEngine();
-        Assert.Throws<NotSupportedException>(() => amd.TestZeroCopyDirectAccess());
+        Assert.Throws<InvalidOperationException>(() => amd.TestZeroCopyDirectAccess());
+    }
+
+    [Fact]
+    [Trait("Hardware", "Gpu")]
+    public void AmdRdnaEngine_TestZeroCopyDirectAccess_ExecutesRealHipKernelAndVerifies()
+    {
+        if (!HipDriver.IsAvailable()) return;
+
+        using var amd = new AmdRdnaEngine();
+        amd.Initialize();
+
+        Assert.True(amd.IsInitialized);
+        Assert.True(amd.HasComputeModule);
+        Assert.True(amd.DeviceInfo.WarpSize == 32 || amd.DeviceInfo.WarpSize == 64);
+        Assert.False(string.IsNullOrWhiteSpace(amd.GcnArchName));
+
+        var (roundTripUs, verified) = amd.TestZeroCopyDirectAccess();
+        Assert.True(verified);
+        Assert.True(roundTripUs > 0.0);
+    }
+
+    [Fact]
+    [Trait("Hardware", "Gpu")]
+    public void AmdRdnaEngine_HsacoModuleStreamsAndEvents_ComputeExactResults()
+    {
+        if (!HipDriver.IsAvailable()) return;
+
+        using var amd = new AmdRdnaEngine();
+        amd.Initialize();
+        Assert.True(amd.HasComputeModule);
+
+        // Load embedded HSACO explicitly via LoadModule/GetFunction/LaunchKernel + HIP streams & events
+        var asm = typeof(AmdRdnaEngine).Assembly;
+        string? resName = asm.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith("glacier_gpu_kernels.hsaco", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(resName);
+
+        byte[] hsacoBytes;
+        using (Stream s = asm.GetManifestResourceStream(resName!)!)
+        {
+            hsacoBytes = new byte[s.Length];
+            s.ReadExactly(hsacoBytes);
+        }
+
+        IntPtr mod = amd.LoadModule(hsacoBytes);
+        IntPtr fnAdd = amd.GetFunction(mod, "vector_add");
+        IntPtr streamA = IntPtr.Zero;
+        IntPtr streamB = IntPtr.Zero;
+        IntPtr ev = IntPtr.Zero;
+
+        const int count = 2048;
+        using var bufA = amd.AllocateZeroCopy<float>(count);
+        using var bufB = amd.AllocateZeroCopy<float>(count);
+        using var bufC = amd.AllocateZeroCopy<float>(count);
+
+        for (int i = 0; i < count; i++)
+        {
+            bufA.Span[i] = i * 1.25f;
+            bufB.Span[i] = (count - i) * 0.5f;
+            bufC.Span[i] = 0.0f;
+        }
+
+        try
+        {
+            HipDriver.Check(HipDriver.StreamCreateWithFlags(out streamA, HipDriver.HIP_STREAM_NON_BLOCKING), "hipStreamCreateWithFlags(A)");
+            HipDriver.Check(HipDriver.StreamCreateWithFlags(out streamB, HipDriver.HIP_STREAM_NON_BLOCKING), "hipStreamCreateWithFlags(B)");
+            HipDriver.Check(HipDriver.EventCreateWithFlags(out ev, HipDriver.HIP_EVENT_DISABLE_TIMING), "hipEventCreateWithFlags");
+
+            IntPtr dA = bufA.DevicePointer;
+            IntPtr dB = bufB.DevicePointer;
+            IntPtr dC = bufC.DevicePointer;
+            uint uCount = count;
+            IntPtr* pParams = stackalloc IntPtr[4];
+            pParams[0] = (IntPtr)(&dA);
+            pParams[1] = (IntPtr)(&dB);
+            pParams[2] = (IntPtr)(&dC);
+            pParams[3] = (IntPtr)(&uCount);
+
+            amd.LaunchKernel(fnAdd, (uCount + 255) / 256, 1, 1, 256, 1, 1, 0, streamA, new ReadOnlySpan<IntPtr>(pParams, 4));
+            HipDriver.Check(HipDriver.EventRecord(ev, streamA), "hipEventRecord");
+            HipDriver.Check(HipDriver.StreamWaitEvent(streamB, ev, 0), "hipStreamWaitEvent");
+            HipDriver.Check(HipDriver.StreamSynchronize(streamB), "hipStreamSynchronize(B)");
+
+            for (int i = 0; i < count; i++)
+            {
+                Assert.Equal(bufA.ReadOnlySpan[i] + bufB.ReadOnlySpan[i], bufC.ReadOnlySpan[i], precision: 4);
+            }
+
+            // Also verify Wave32/Wave64-safe GEMV and FMA compute kernels
+            var (_, _, gemvOk) = amd.BenchmarkWaveGemv(rows: 128, cols: 512, iterations: 5);
+            Assert.True(gemvOk);
+
+            var (fmaTflops, fmaMs) = amd.BenchmarkFmaCompute(N: 65_536, loopCount: 50);
+            Assert.True(fmaTflops > 0.0);
+            Assert.True(fmaMs > 0.0);
+        }
+        finally
+        {
+            if (ev != IntPtr.Zero) HipDriver.EventDestroy(ev);
+            if (streamB != IntPtr.Zero) HipDriver.StreamDestroy(streamB);
+            if (streamA != IntPtr.Zero) HipDriver.StreamDestroy(streamA);
+            amd.UnloadModule(mod);
+        }
     }
 
     [Fact]

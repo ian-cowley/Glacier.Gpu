@@ -2,6 +2,14 @@
 
 All notable changes to `Glacier.Gpu` are documented here.
 
+## v1.5.0
+
+- Upgraded `NativeDriverResolver` on Windows to prioritize `amdhip64_7.dll` and `amdhip64_6.dll` before legacy `amdhip64.dll` (and added `TryLoadHipLibrary`).
+- Expanded `HipDriver` with Native AOT `[LibraryImport]` bindings for HIP contexts (`hipCtxCreate`, `hipCtxSetCurrent`, `hipCtxGetCurrent`, `hipCtxDestroy`, `hipCtxSynchronize`), HSACO modules (`hipModuleLoadData`, `hipModuleUnload`, `hipModuleGetFunction`, `hipModuleLaunchKernel`), events (`hipEventCreate`, `hipEventCreateWithFlags`, `hipEventRecord`, `hipEventSynchronize`, `hipEventElapsedTime`, `hipEventDestroy`), stream wait (`hipStreamWaitEvent`, `hipStreamCreateWithFlags`, `hipStreamQuery`), async transfers, `hipMemGetInfo`, and `hipDriverGetVersion`.
+- Fixed HIP `hipDeviceAttribute_t` constants (`HIP_DEVICE_ATTRIBUTE_INTEGRATED = 16`, `HIP_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR = 23`, `HIP_DEVICE_ATTRIBUTE_MAX_THREADS_PER_BLOCK = 56`, `HIP_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR = 61`, `HIP_DEVICE_ATTRIBUTE_WARP_SIZE = 87`, `HIP_DEVICE_ATTRIBUTE_GCN_ARCH_NAME = 10004`) and added `GetWarpSize`, `IsIntegratedApu`, `TryGetGcnArchName`, and safe dynamic `hiprtc` probing (`IsHipRtcAvailable`, `TryGetHipRtcVersion`, `TryCompileWithHipRtc`).
+- Added `WarpSize` (default `32`) to `GpuDeviceInfo`.
+- Upgraded `AmdRdnaEngine` to detect Wave32 vs Wave64, CDNA (`gfx90a`, `gfx942`, `gfx950`), and RDNA 4 (`gfx1200`, `gfx1201`), and added embedded 7-architecture Code Object V5 HSACO compute execution (`LoadModule`, `GetFunction`, `LaunchKernel`, real GPU `TestZeroCopyDirectAccess`, `BenchmarkWaveGemv`, and `BenchmarkFmaCompute`).
+
 ## v1.4.0
 
 - Added `GpuDeviceType.AppleSiliconMetal = 8` and `GpuDeviceType.DirectMlNpu = 9`.

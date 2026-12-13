@@ -97,9 +97,9 @@ If graph capture fails on a driver/sequence, `CudaGraphExecutor` sets `IsFallbac
 
 ---
 
-## 4. AMD HIP Unified Memory (`AmdRdnaEngine`)
+## 4. AMD HIP Compute & Unified Memory (`AmdRdnaEngine`)
 
-`AmdRdnaEngine` initializes AMD HIP (`amdhip64.dll`), identifies RDNA generation via `ResolveArchitecture`, allocates host-mapped unified buffers, and measures `hipMemcpy` DMA bandwidth:
+`AmdRdnaEngine` initializes AMD HIP (`amdhip64_7.dll` / `amdhip64_6.dll` / `amdhip64.dll` / `libamdhip64.so`). It detects RDNA (`Wave32`) and CDNA (`Wave64`) architectures (`WarpSize` and `GcnArchName`). It also allocates host-mapped unified buffers, loads HSACO modules, and dispatches compute kernels:
 
 ```csharp
 using Glacier.Gpu.Common;
@@ -107,12 +107,20 @@ using Glacier.Gpu.Engines;
 
 using var amd = new AmdRdnaEngine();
 amd.Initialize();
+Console.WriteLine($"{amd.DeviceInfo.Architecture} | Wave{amd.DeviceInfo.WarpSize} | gcnArch={amd.GcnArchName}");
 
-using UnifiedMemoryBlock<float> block = amd.AllocateZeroCopy<float>(16_777_216);
+// 1. Run builtin HSACO zero-copy verification kernel on GPU
+var (roundTripUs, verified) = amd.TestZeroCopyDirectAccess();
+Console.WriteLine($"Zero-Copy Kernel: {roundTripUs:F2} us (verified={verified})");
+
+// 2. Allocate host-mapped unified memory or load custom HSACO modules
+using UnifiedMemoryBlock<float> block = amd.AllocateZeroCopy<float>(4096);
 block.Span.Fill(1.25f);
 ```
 
-- `AmdRdnaEngine` does **not** launch HIP compute kernels (`TestZeroCopyDirectAccess()` throws `NotSupportedException`); execute compute shaders on AMD hardware through `D3D12ComputeEngine` or `VulkanEngine`.
+- Use `LoadModule`, `GetFunction`, `LaunchKernel`, and `UnloadModule` to run custom Code Object V5 HSACO modules on RDNA (`gfx1100`–`gfx1201`) or CDNA (`gfx90a`–`gfx950`) devices.
+- Call `HipDriver.IsHipRtcAvailable()` before `HipDriver.TryCompileWithHipRtc(...)` when probing for optional runtime `hiprtc` compilation.
+- On Windows `amdhip64*.dll`, call `amd.Synchronize()` (`hipDeviceSynchronize()`) or `HipDriver.StreamSynchronize()` instead of `HipDriver.CtxSynchronize()`.
 
 ---
 

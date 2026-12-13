@@ -12,5 +12,6 @@ public record GpuDeviceInfo(
     bool IsUnifiedMemory,
     bool SupportsPersistentRingBuffer,
     bool SupportsIntegerDotProduct = false,
-    bool PreferDeviceLocalStaging = false
+    bool PreferDeviceLocalStaging = false,
+    int WarpSize = 32
 );
