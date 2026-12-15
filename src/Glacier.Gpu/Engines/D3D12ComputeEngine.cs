@@ -561,6 +561,14 @@ public sealed unsafe class D3D12ComputeEngine : IGpuEngine
     [SupportedOSPlatform("windows")]
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void UploadBuffer<T>(ID3D12Resource destination, ReadOnlySpan<T> data) where T : unmanaged
+        => UploadBuffer(destination, data, dstByteOffset: 0);
+
+    /// <summary>
+    /// Uploads host span data into a default-heap <see cref="ID3D12Resource"/> buffer at a byte offset.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public void UploadBuffer<T>(ID3D12Resource destination, ReadOnlySpan<T> data, ulong dstByteOffset) where T : unmanaged
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(destination);
@@ -583,7 +591,7 @@ public sealed unsafe class D3D12ComputeEngine : IGpuEngine
 
         _cmdAlloc.Reset();
         _cmdList.Reset(_cmdAlloc, null);
-        _cmdList.CopyBufferRegion(destination, 0, upload, 0, bytes);
+        _cmdList.CopyBufferRegion(destination, dstByteOffset, upload, 0, bytes);
         _cmdList.Close();
         _queue.ExecuteCommandList(_cmdList);
         SynchronizeWindows();
@@ -595,6 +603,14 @@ public sealed unsafe class D3D12ComputeEngine : IGpuEngine
     [SupportedOSPlatform("windows")]
     [MethodImpl(MethodImplOptions.NoInlining)]
     public void DownloadBuffer<T>(ID3D12Resource source, Span<T> destination) where T : unmanaged
+        => DownloadBuffer(source, destination, srcByteOffset: 0);
+
+    /// <summary>
+    /// Downloads data from a default-heap <see cref="ID3D12Resource"/> buffer at a byte offset into host memory.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public void DownloadBuffer<T>(ID3D12Resource source, Span<T> destination, ulong srcByteOffset) where T : unmanaged
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(source);
@@ -610,7 +626,7 @@ public sealed unsafe class D3D12ComputeEngine : IGpuEngine
         _cmdAlloc.Reset();
         _cmdList.Reset(_cmdAlloc, null);
         _cmdList.ResourceBarrierTransition(source, ResourceStates.Common, ResourceStates.CopySource);
-        _cmdList.CopyBufferRegion(readback, 0, source, 0, bytes);
+        _cmdList.CopyBufferRegion(readback, 0, source, srcByteOffset, bytes);
         _cmdList.ResourceBarrierTransition(source, ResourceStates.CopySource, ResourceStates.Common);
         _cmdList.Close();
         _queue.ExecuteCommandList(_cmdList);
@@ -623,6 +639,23 @@ public sealed unsafe class D3D12ComputeEngine : IGpuEngine
             Buffer.MemoryCopy(pRead, pDst, bytes, bytes);
         }
         readback.Unmap(0);
+    }
+
+    /// <summary>
+    /// Performs a GPU-to-GPU copy between two default-heap <see cref="ID3D12Resource"/> buffers on this engine's compute queue.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    public void CopyBuffer(ID3D12Resource destination, ID3D12Resource source, ulong byteCount, ulong dstByteOffset = 0, ulong srcByteOffset = 0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(destination);
+        ArgumentNullException.ThrowIfNull(source);
+        if (_device == null || _queue == null || _cmdList == null || _cmdAlloc == null)
+            throw new InvalidOperationException("Device not initialized.");
+        if (byteCount == 0) return;
+
+        D3D12TransferContext.GetOrCreate(_device).CopyDeviceToDevice(destination, source, byteCount, dstByteOffset, srcByteOffset);
     }
 
     public void Synchronize()

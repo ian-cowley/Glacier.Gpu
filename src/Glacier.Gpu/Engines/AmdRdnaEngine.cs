@@ -9,6 +9,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Glacier.Gpu.Common;
+using Glacier.Gpu.Compilation;
 using Glacier.Gpu.Drivers;
 
 namespace Glacier.Gpu.Engines;
@@ -181,6 +182,38 @@ public sealed unsafe class AmdRdnaEngine : IGpuEngine
         EnsureInitializedAndCurrent();
         HipDriver.Check(HipDriver.ModuleLoadData(out IntPtr module, hsacoImage), "hipModuleLoadData");
         return module;
+    }
+
+    /// <summary>
+    /// Inspects the embedded multi-architecture <c>glacier_gpu_kernels.hsaco</c> Code Object V5 offload bundle.
+    /// </summary>
+    public static HsacoBundleInfo? InspectEmbeddedHsaco()
+    {
+        byte[]? bytes = LoadEmbeddedHsaco();
+        return bytes is not null && HsacoBundle.TryInspect(bytes, out HsacoBundleInfo? info) ? info : null;
+    }
+
+    /// <summary>
+    /// Validates a multi-arch offload bundle or single-target HSACO against this device's architecture (<see cref="GcnArchName"/>)
+    /// and Code Object V5 compatibility, extracts the target ELF slice when bundled, and loads the HIP module.
+    /// </summary>
+    public IntPtr LoadModuleForCurrentArch(ReadOnlySpan<byte> hsacoOrBundle)
+    {
+        EnsureInitializedAndCurrent();
+        if (hsacoOrBundle.IsEmpty)
+            throw new ArgumentException("HSACO module image cannot be empty.", nameof(hsacoOrBundle));
+
+        string? arch = _gcnArchName;
+        HsacoValidationResult validation = HsacoBundle.ValidateCov5(hsacoOrBundle, arch);
+        if (!validation.IsWindowsCompatible && OperatingSystem.IsWindows())
+            throw new InvalidOperationException(validation.DiagnosticMessage);
+
+        if (!string.IsNullOrEmpty(arch) && HsacoBundle.TryGetTargetSlice(hsacoOrBundle, arch, out ReadOnlySpan<byte> elfSlice))
+        {
+            return LoadModule(elfSlice);
+        }
+
+        return LoadModule(hsacoOrBundle);
     }
 
     /// <summary>

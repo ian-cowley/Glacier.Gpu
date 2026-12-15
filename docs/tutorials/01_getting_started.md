@@ -31,7 +31,15 @@ using Glacier.Gpu.Factory;
 using IGpuEngine engine = GpuEngineFactory.CreateOptimalEngine();
 Console.WriteLine($"Active GPU: {engine.DeviceInfo.DeviceName} ({engine.DeviceInfo.Architecture})");
 
-// 2. Allocate host-mapped zero-copy memory on Direct3D 12 when on Windows
+// 2. Allocate a unified device buffer on any supported backend (CUDA, HIP, Vulkan, D3D12, or Metal)
+using PinnedHostBuffer<float> host = PinnedHostBuffer<float>.AllocateOptimal(engine, 1024);
+host.Span.Fill(2.0f);
+
+using GpuBuffer<float> gpu = GpuBuffer<float>.Allocate(engine, 1024);
+gpu.CopyFromHost(host.ReadOnlySpan);
+DeviceSync.WaitForBuffer(gpu);
+
+// 3. Allocate host-mapped zero-copy memory on Direct3D 12 when on Windows
 using var d3d = GpuEngineFactory.TryCreateD3D12Engine();
 if (d3d != null)
 {

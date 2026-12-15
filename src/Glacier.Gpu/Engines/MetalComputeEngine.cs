@@ -428,8 +428,12 @@ public sealed unsafe class MetalComputeEngine : IGpuEngine
             gpuVirtualAddress: (ulong)contents,
             elementCount: elementCount,
             deviceType: GpuDeviceType.AppleSiliconMetal,
+            backendKind: GpuBackendKind.Metal,
+            deviceOrdinal: _deviceIndex,
+            hipContext: IntPtr.Zero,
             freeAction: null,
-            underlyingResource: lease);
+            underlyingResource: lease,
+            backendState: this);
     }
 
     /// <summary>
@@ -453,8 +457,12 @@ public sealed unsafe class MetalComputeEngine : IGpuEngine
             gpuVirtualAddress: (ulong)contents,
             elementCount: initialData.Length,
             deviceType: GpuDeviceType.AppleSiliconMetal,
+            backendKind: GpuBackendKind.Metal,
+            deviceOrdinal: _deviceIndex,
+            hipContext: IntPtr.Zero,
             freeAction: null,
-            underlyingResource: lease);
+            underlyingResource: lease,
+            backendState: this);
     }
 
     /// <summary>
