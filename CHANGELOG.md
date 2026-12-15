@@ -2,6 +2,17 @@
 
 All notable changes to `Glacier.Gpu` are documented here.
 
+## v2.0.0
+
+- **Unified `GpuBuffer<T>` Across All Backends:** Added `GpuBackendKind` (`Cuda`, `Hip`, `Vulkan`, `D3D12`, `Metal`, `HostMapped`) and `DeviceOrdinal` to `GpuBuffer<T>`, eliminating `NotSupportedException` for AMD HIP, Vulkan, and Direct3D 12 `CopyFromHost`, `CopyToHost`, and `CopyFromDevice` transfers while maintaining 100% `v1.5.0` API compatibility (`AllocateD3D12(ID3D12Device, ...)` retains `GpuDeviceType.DirectMlGeneric` with `BackendKind == GpuBackendKind.D3D12`).
+- **New `GpuBuffer<T>` Allocation Factories & Sliced Transfers:** Added `AllocateHip`, `AllocateVulkan`, `FromVulkanSlice` (offset-aware non-owning view over `VulkanMegaArena` slabs), `AllocateD3D12(D3D12ComputeEngine, ...)`, `AllocateMetal`, polymorphic `Allocate(IGpuEngine, ...)`, and element-offset `CopyFromHost` / `CopyToHost` / `CopyFromDevice` overloads.
+- **Vulkan `HOST_CACHED` Bulk Download Optimization:** Added `VulkanDeviceBuffer.IsHostCached`, `VulkanDeviceBuffer.CopyFrom`, `VulkanContext.CopyDeviceBuffer`, and `VulkanEngine.CopyDeviceBuffer`; routed bulk (> 4 KB) uncached `HOST_VISIBLE` downloads through `DownloadViaStaging` (`HOST_CACHED`), speeding up 16 MB `CopyToHost` by `668x` on RTX 4060 (`1255.41 ms -> 1.88 ms`) and `105x` on Radeon 890M (`112.99 ms -> 1.07 ms`).
+- **Direct3D 12 Transfer Context:** Added thread-safe `D3D12TransferContext` (`ConditionalWeakTable<ID3D12Device, D3D12TransferContext>`) and `D3D12ComputeEngine.CopyBuffer` + offset-aware `UploadBuffer`/`DownloadBuffer` overloads.
+- **Unified `DeviceSync`:** Added `DeviceSync` (`Synchronize`, `SynchronizeAll`, `TrySynchronize`, `SynchronizeCuda`, `SynchronizeHip` using `hipDeviceSynchronize`, `SynchronizeVulkan`, `SynchronizeD3D12`, `SynchronizeMetal`, and `WaitForBuffer<T>`).
+- **Multi-Arch COv5 `.hsaco` Utilities:** Added pure-C# `HsacoBundle` (`Inspect`, `TryInspect`, `ContainsTarget`, `TryGetTargetSlice`, `ExtractTargetElf`, `ValidateCov5` with COv6/error-303 detection, `CreateBundle`), `AmdRdnaEngine.InspectEmbeddedHsaco()`, `AmdRdnaEngine.LoadModuleForCurrentArch()`, and `HipDriver.TryCompileCov5WithHipRtc()`.
+- **Wave 2 `Tensor`/`Vector` Staging Helpers:** Added `PinnedHostBuffer<T>`, `GpuMemoryCapabilities`, and `GpuBufferPool<T>`.
+- **Native AOT & Trim Hardening:** Enabled `EnableTrimAnalyzer=true` and `EnableAotAnalyzer=true`, removed `using System.Reflection;` from `NativeDriverResolver.cs`, and verified `PublishAot=true` with zero IL/trim warnings.
+
 ## v1.5.0
 
 - Upgraded `NativeDriverResolver` on Windows to prioritize `amdhip64_7.dll` and `amdhip64_6.dll` before legacy `amdhip64.dll` (and added `TryLoadHipLibrary`).

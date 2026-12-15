@@ -508,6 +508,28 @@ public static unsafe partial class HipDriver
     /// Returns <see langword="false"/> safely without throwing if <c>hiprtc</c> is absent or compilation fails.
     /// </summary>
     public static bool TryCompileWithHipRtc(string hipSource, string targetArch, out byte[] hsacoBytes, out string? compilerLog)
+        => TryCompileWithHipRtcCore(hipSource, targetArch, forceCov5: false, out hsacoBytes, out compilerLog);
+
+    /// <summary>
+    /// Attempts runtime HIP kernel compilation via <c>hiprtc</c> targeting Code Object V5 (<c>-mcode-object-version=5</c>)
+    /// for cross-compatibility with Windows <c>amdhip64_6/7.dll</c> and Linux ROCm runtimes.
+    /// Falls back cleanly to default <c>hiprtc</c> flags if <c>-mcode-object-version=5</c> is rejected,
+    /// and returns <see langword="false"/> without throwing when <c>hiprtc</c> is absent.
+    /// </summary>
+    public static bool TryCompileCov5WithHipRtc(string hipSource, string targetArch, out byte[] hsacoBytes, out string? compilerLog)
+    {
+        if (TryCompileWithHipRtcCore(hipSource, targetArch, forceCov5: true, out hsacoBytes, out compilerLog))
+            return true;
+
+        return TryCompileWithHipRtcCore(hipSource, targetArch, forceCov5: false, out hsacoBytes, out compilerLog);
+    }
+
+    private static bool TryCompileWithHipRtcCore(
+        string hipSource,
+        string targetArch,
+        bool forceCov5,
+        out byte[] hsacoBytes,
+        out string? compilerLog)
     {
         ArgumentNullException.ThrowIfNull(hipSource);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetArch);
@@ -541,6 +563,7 @@ public static unsafe partial class HipDriver
         byte[] srcBytes = ToNullTerminatedUtf8(hipSource);
         byte[] nameBytes = ToNullTerminatedUtf8("kernel.hip");
         byte[] archOpt = ToNullTerminatedUtf8($"--offload-arch={targetArch}");
+        byte[] covOpt = ToNullTerminatedUtf8("-mcode-object-version=5");
 
         IntPtr prog = IntPtr.Zero;
         try
@@ -548,13 +571,15 @@ public static unsafe partial class HipDriver
             fixed (byte* pSrc = srcBytes)
             fixed (byte* pName = nameBytes)
             fixed (byte* pOpt = archOpt)
+            fixed (byte* pCov = covOpt)
             {
                 if (createProg(&prog, pSrc, pName, 0, IntPtr.Zero, IntPtr.Zero) != 0 || prog == IntPtr.Zero)
                     return false;
 
-                byte** options = stackalloc byte*[1];
+                byte** options = stackalloc byte*[2];
                 options[0] = pOpt;
-                int compileRc = compileProg(prog, 1, options);
+                options[1] = pCov;
+                int compileRc = compileProg(prog, forceCov5 ? 2 : 1, options);
 
                 nuint logSz = 0;
                 if (getLogSize(prog, &logSz) == 0 && logSz > 1)

@@ -20,10 +20,12 @@ public sealed unsafe class VulkanDeviceBuffer : IDisposable
 
     public IntPtr BufferHandle => _buffer;
     public IntPtr MemoryHandle => _memory;
+    public VulkanContext Context => _owner;
     public ulong SizeBytes { get; }
     public ulong DeviceAddress { get; }
     public bool IsHostVisible { get; }
     public bool IsDeviceLocal { get; }
+    public bool IsHostCached { get; }
     public bool IsDisposed => _disposed;
 
     internal VulkanDeviceBuffer(
@@ -33,7 +35,8 @@ public sealed unsafe class VulkanDeviceBuffer : IDisposable
         ulong sizeBytes,
         bool isHostVisible,
         bool isDeviceLocal,
-        ulong deviceAddress = 0)
+        ulong deviceAddress = 0,
+        bool isHostCached = false)
     {
         _owner = owner;
         _buffer = buffer;
@@ -42,6 +45,7 @@ public sealed unsafe class VulkanDeviceBuffer : IDisposable
         IsHostVisible = isHostVisible;
         IsDeviceLocal = isDeviceLocal;
         DeviceAddress = deviceAddress;
+        IsHostCached = isHostCached;
     }
 
     /// <summary>
@@ -76,8 +80,38 @@ public sealed unsafe class VulkanDeviceBuffer : IDisposable
 
         fixed (T* pDst = dstData)
         {
-            _owner.DownloadDeviceBuffer((IntPtr)pDst, _buffer, _memory, IsHostVisible, bytes, srcOffset);
+            _owner.DownloadDeviceBuffer((IntPtr)pDst, _buffer, _memory, IsHostVisible, bytes, srcOffset, IsHostCached);
         }
+    }
+
+    /// <summary>
+    /// Performs a GPU-to-GPU copy from <paramref name="source"/> into this buffer on the same <see cref="VulkanContext"/>.
+    /// </summary>
+    public void CopyFrom(VulkanDeviceBuffer source, ulong bytes, ulong srcOffset = 0, ulong dstOffset = 0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(source);
+        ObjectDisposedException.ThrowIf(source.IsDisposed, source);
+        if (!ReferenceEquals(_owner, source._owner))
+            throw new NotSupportedException("GPU-to-GPU copy is only supported between Vulkan buffers on the same VulkanContext.");
+        if (bytes == 0) return;
+        if (srcOffset + bytes > source.SizeBytes)
+            throw new ArgumentOutOfRangeException(nameof(bytes), $"Source range [{srcOffset}..{srcOffset + bytes}) exceeds source size ({source.SizeBytes} bytes).");
+        if (dstOffset + bytes > SizeBytes)
+            throw new ArgumentOutOfRangeException(nameof(bytes), $"Destination range [{dstOffset}..{dstOffset + bytes}) exceeds destination size ({SizeBytes} bytes).");
+
+        _owner.CopyDeviceBuffer(_buffer, source._buffer, bytes, dstOffset, srcOffset);
+    }
+
+    /// <summary>
+    /// Performs a full GPU-to-GPU copy from <paramref name="source"/> into this buffer.
+    /// </summary>
+    public void CopyFrom(VulkanDeviceBuffer source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (source.SizeBytes != SizeBytes)
+            throw new ArgumentException($"Source buffer size ({source.SizeBytes} bytes) does not match destination size ({SizeBytes} bytes).");
+        CopyFrom(source, SizeBytes, 0, 0);
     }
 
     public void Dispose()
@@ -1197,9 +1231,9 @@ public sealed unsafe class VulkanContext : IDisposable
         uint usage = VulkanDriver.VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
     {
         ulong allocBytes = Math.Max(size, 16UL);
-        AllocateDeviceBuffer(allocBytes, out IntPtr buf, out IntPtr mem, out bool isHostVisible, out bool isDeviceLocal, usage);
+        AllocateDeviceBuffer(allocBytes, out IntPtr buf, out IntPtr mem, out bool isHostVisible, out bool isDeviceLocal, out bool isHostCached, usage);
         ulong bda = SupportsBufferDeviceAddress ? GetBufferDeviceAddress(buf) : 0UL;
-        return new VulkanDeviceBuffer(this, buf, mem, allocBytes, isHostVisible, isDeviceLocal, bda);
+        return new VulkanDeviceBuffer(this, buf, mem, allocBytes, isHostVisible, isDeviceLocal, bda, isHostCached);
     }
 
     private void AllocateDeviceBuffer(
@@ -1208,6 +1242,16 @@ public sealed unsafe class VulkanContext : IDisposable
         out IntPtr memory,
         out bool isHostVisible,
         out bool isDeviceLocal,
+        uint usage)
+        => AllocateDeviceBuffer(size, out buffer, out memory, out isHostVisible, out isDeviceLocal, out _, usage);
+
+    private void AllocateDeviceBuffer(
+        ulong size,
+        out IntPtr buffer,
+        out IntPtr memory,
+        out bool isHostVisible,
+        out bool isDeviceLocal,
+        out bool isHostCached,
         uint usage)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -1249,6 +1293,7 @@ public sealed unsafe class VulkanContext : IDisposable
 
         isHostVisible = (selectedFlags & VulkanDriver.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) != 0;
         isDeviceLocal = (selectedFlags & VulkanDriver.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+        isHostCached = (selectedFlags & VulkanDriver.VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
     }
 
     internal void AllocateMegaSlab(
@@ -1537,19 +1582,81 @@ public sealed unsafe class VulkanContext : IDisposable
     }
 
     /// <summary>
-    /// Downloads data from an allocated device buffer: uses direct zero-copy mapping when host-visible (UMA APU),
-    /// or <see cref="DownloadViaStaging(IntPtr, IntPtr, ulong, ulong)"/> when pure <c>DEVICE_LOCAL</c> (discrete GPU).
+    /// Downloads data from an allocated device buffer: uses direct zero-copy mapping when host-cached (or small &lt;= 4 KB reads),
+    /// or <see cref="DownloadViaStaging(IntPtr, IntPtr, ulong, ulong)"/> through <c>HOST_CACHED</c> staging to avoid slow uncached WC reads.
     /// </summary>
     public void DownloadDeviceBuffer(IntPtr dstHost, IntPtr srcBuffer, IntPtr srcMemory, bool isHostVisible, ulong bytes, ulong srcOffset = 0)
+        => DownloadDeviceBuffer(dstHost, srcBuffer, srcMemory, isHostVisible, bytes, srcOffset, isHostCached: false);
+
+    /// <summary>
+    /// Downloads data from an allocated device buffer with explicit host-cacheability hint.
+    /// </summary>
+    public void DownloadDeviceBuffer(IntPtr dstHost, IntPtr srcBuffer, IntPtr srcMemory, bool isHostVisible, ulong bytes, ulong srcOffset, bool isHostCached)
     {
         if (bytes == 0) return;
-        if (isHostVisible)
+        if (isHostVisible && (isHostCached || bytes <= 4096UL))
         {
             CopyFromBuffer(dstHost, srcMemory, bytes, srcOffset);
         }
         else
         {
             DownloadViaStaging(dstHost, srcBuffer, bytes, srcOffset);
+        }
+    }
+
+    /// <summary>
+    /// Performs a GPU-to-GPU device copy between two Vulkan buffers using <c>vkCmdCopyBuffer</c>
+    /// with a compute/transfer visibility barrier.
+    /// </summary>
+    public void CopyDeviceBuffer(IntPtr dstBuffer, IntPtr srcBuffer, ulong bytes, ulong dstOffset = 0, ulong srcOffset = 0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (bytes == 0) return;
+        if (dstBuffer == IntPtr.Zero) throw new ArgumentException("Destination buffer handle cannot be zero.", nameof(dstBuffer));
+        if (srcBuffer == IntPtr.Zero) throw new ArgumentException("Source buffer handle cannot be zero.", nameof(srcBuffer));
+
+        lock (_queueLock)
+        {
+            IntPtr cb = _commandBuffer;
+            VulkanDriver.Check(VulkanDriver.ResetCommandBuffer(cb, 0), "vkResetCommandBuffer(device copy)");
+            var begin = new VulkanDriver.VkCommandBufferBeginInfo
+            {
+                sType = VulkanDriver.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                flags = VulkanDriver.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT
+            };
+            VulkanDriver.Check(VulkanDriver.BeginCommandBuffer(cb, ref begin), "vkBeginCommandBuffer(device copy)");
+
+            var copy = new VulkanDriver.VkBufferCopy
+            {
+                srcOffset = srcOffset,
+                dstOffset = dstOffset,
+                size = bytes
+            };
+            VulkanDriver.CmdCopyBuffer(cb, srcBuffer, dstBuffer, 1, &copy);
+
+            var barrier = new VulkanDriver.VkMemoryBarrier
+            {
+                sType = VulkanDriver.VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                srcAccessMask = VulkanDriver.VK_ACCESS_TRANSFER_WRITE_BIT,
+                dstAccessMask = VulkanDriver.VK_ACCESS_SHADER_READ_BIT |
+                                VulkanDriver.VK_ACCESS_SHADER_WRITE_BIT |
+                                VulkanDriver.VK_ACCESS_TRANSFER_READ_BIT |
+                                VulkanDriver.VK_ACCESS_HOST_READ_BIT
+            };
+            VulkanDriver.CmdPipelineBarrier(
+                cb,
+                VulkanDriver.VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VulkanDriver.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VulkanDriver.VK_PIPELINE_STAGE_TRANSFER_BIT | VulkanDriver.VK_PIPELINE_STAGE_HOST_BIT,
+                0,
+                1,
+                &barrier,
+                0,
+                IntPtr.Zero,
+                0,
+                IntPtr.Zero);
+
+            VulkanDriver.Check(VulkanDriver.EndCommandBuffer(cb), "vkEndCommandBuffer(device copy)");
+            SubmitAndWaitQueueLocked(cb, "device copy");
         }
     }
 

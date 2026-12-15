@@ -5,11 +5,12 @@
 ```text
 Glacier.Gpu
 ├── Factory/       GpuEngineFactory capability probes and adapter selection
-├── Common/        IGpuEngine, GpuDeviceInfo, GpuBuffer<T>, UnifiedMemoryBlock<T>
+├── Common/        IGpuEngine, GpuDeviceInfo, GpuBackendKind, GpuBuffer<T>, DeviceSync,
+│                  PinnedHostBuffer<T>, GpuMemoryCapabilities, GpuBufferPool<T>, UnifiedMemoryBlock<T>
 ├── Drivers/       Native AOT bindings: CuDriver, HipDriver, VulkanDriver, MetalDriver, IMetalRuntime, DirectMlDriver, NativeDriverResolver
-├── Compilation/   KernelCompiler (ptxas / PTX JIT), KernelCache, KernelSources, GlacierComputeBridge
+├── Compilation/   KernelCompiler (ptxas / PTX JIT), KernelCache, KernelSources, GlacierComputeBridge, HsacoBundle
 ├── RingBuffer/    PersistentRingBuffer (Vyukov sequence turn lease) and 64-byte GpuWorkTask
-└── Engines/       NvidiaSassEngine, CudaGraphExecutor, AmdRdnaEngine, D3D12ComputeEngine,
+└── Engines/       NvidiaSassEngine, CudaGraphExecutor, AmdRdnaEngine, D3D12ComputeEngine, D3D12TransferContext,
                    DirectMlEngine, DirectMlGraphDelegate, MetalComputeEngine, VulkanContext/VulkanEngine,
                    VulkanMegaArena, VulkanCommandBatch, HeterogeneousEngine
 ```
@@ -22,9 +23,13 @@ Glacier.Gpu
 2. **Windows HIP Runtime Resolution & Code Object V5:** On Windows, `NativeDriverResolver` prioritizes `amdhip64_7.dll` and `amdhip64_6.dll` before `amdhip64.dll`. The embedded `glacier_gpu_kernels.hsaco` bundle uses `-mcode-object-version=5`. It targets Wave32 RDNA (`gfx1100`, `gfx1150`, `gfx1200`, `gfx1201`) and Wave64 CDNA (`gfx90a`, `gfx942`, `gfx950`) without `hipErrorSharedObjectInitFailed (303)`.
 3. **Windows HIP Synchronization & Attribute ABI:** `HipDriver` uses ROCm `hipDeviceAttribute_t` indices (`Integrated = 16`, `ComputeCapabilityMajor = 23`, `MaxThreadsPerBlock = 56`, `ComputeCapabilityMinor = 61`, `MultiprocessorCount = 63`, `WarpSize = 87`). Windows `amdhip64*.dll` returns `hipErrorNotSupported (801)` for `hipCtxSynchronize`, so `AmdRdnaEngine.Synchronize()` calls `hipDeviceSynchronize()`.
 4. **Windows Isolation:** `D3D12ComputeEngine` isolates `Vortice.Direct3D12` and `DXGI` calls behind `[SupportedOSPlatform("windows")]` and `[MethodImpl(MethodImplOptions.NoInlining)]` boundaries. This lets the assembly load on Linux without missing-DLL errors.
-5. **Engine Boundaries:**
-   - `AmdRdnaEngine` supports HIP zero-copy host-mapped memory (`hipHostMalloc`), `hipMemcpy` DMA, and HSACO module loading (`LoadModule` / `GetFunction` / `LaunchKernel`). It also reports Wave32/Wave64 (`GpuDeviceInfo.WarpSize`) and executes compute kernels (`TestZeroCopyDirectAccess`, `BenchmarkWaveGemv`, `BenchmarkFmaCompute`).
+5. **Engine & Unified Buffer Boundaries (`GpuBackendKind` & `DeviceSync`):**
+   - `GpuBuffer<T>` tracks `GpuBackendKind` (`Cuda`, `Hip`, `Vulkan`, `D3D12`, `Metal`, `HostMapped`) separately from `GpuDeviceType` so multi-API GPUs (for example RTX 4060 via CUDA vs. Vulkan, or Radeon 890M via HIP vs. Vulkan vs. D3D12) route `CopyFromHost`, `CopyToHost`, and `CopyFromDevice` unambiguously.
+   - `D3D12TransferContext` manages a thread-safe compute transfer queue per `ID3D12Device` via `ConditionalWeakTable<ID3D12Device, D3D12TransferContext>`, allowing both `AllocateD3D12(ID3D12Device, ...)` and `AllocateD3D12(D3D12ComputeEngine, ...)` to execute host/device and same-device transfers cleanly behind `[SupportedOSPlatform("windows")]`.
+   - `VulkanContext.DownloadDeviceBuffer` checks `VulkanDeviceBuffer.IsHostCached`: bulk (`> 4096 B`) reads from uncached `HOST_VISIBLE` memory route through `DownloadViaStaging` (`HOST_CACHED`) to avoid slow uncached WC BAR reads, while small reads (`<= 4096 B`) map directly.
+   - `AmdRdnaEngine` supports HIP zero-copy host-mapped memory (`hipHostMalloc`), `hipMemcpy` DMA, and HSACO module loading (`LoadModule` / `LoadModuleForCurrentArch` / `GetFunction` / `LaunchKernel`) backed by `HsacoBundle` multi-arch Code Object V5 parsing and COv6 rejection.
    - `D3D12ComputeEngine` submits WDDM command lists (`GetOrCreateRingBuffer` throws `NotSupportedException`, and `DeviceInfo.SupportsPersistentRingBuffer` is `false`).
+   - `DeviceSync` provides unified `Synchronize`, `SynchronizeAll`, `WaitForBuffer<T>`, and backend-specific sync helpers (`SynchronizeHip` calls `hipDeviceSynchronize()` when `stream == 0`).
 
 ---
 

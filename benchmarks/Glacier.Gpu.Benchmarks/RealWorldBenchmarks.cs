@@ -31,6 +31,7 @@ public static unsafe class RealWorldBenchmarks
         Benchmark5_VulkanDeviceLocalStagingAndCapabilities();
         Benchmark6_BareMetalEngineTelemetry();
         Benchmark7_VulkanMegaArenaAndBdaDispatch();
+        Benchmark8_UnifiedGpuBufferTransfersAndPooling();
     }
 
     /// <summary>
@@ -861,5 +862,104 @@ public static unsafe class RealWorldBenchmarks
                 $"BDA 16x Batch={batchPerKernelUs:F2} us/kernel ({allocBatch / (double)batchIters:F0} B/batch, {legacyDispUs / batchPerKernelUs:F2}x)");
         }
         Console.WriteLine();
+    }
+
+    /// <summary>
+    /// Benchmark 8: Unified GpuBuffer&lt;T&gt; HtoD / DtoD / DtoH Bandwidth &amp; GpuBufferPool&lt;T&gt; Reuse across CUDA, HIP, Vulkan, and D3D12
+    /// </summary>
+    public static void Benchmark8_UnifiedGpuBufferTransfersAndPooling()
+    {
+        Console.ForegroundColor = ConsoleColor.Yellow;
+        Console.WriteLine("--------------------------------------------------------------------------------");
+        Console.WriteLine("BENCHMARK 8: v2.0.0 Unified GpuBuffer<T> Transfers (HtoD / DtoD / DtoH) & Pooling");
+        Console.WriteLine("  16 MB FP32 Buffers (4,194,304 elements) across NVIDIA CUDA, AMD HIP, Vulkan, D3D12");
+        Console.WriteLine("--------------------------------------------------------------------------------");
+        Console.ResetColor();
+
+        const int elements = 4 * 1024 * 1024; // 16 MB
+        const int iters = 10;
+        double mb = (elements * sizeof(float)) / (1024.0 * 1024.0);
+        float[] hostSrc = new float[elements];
+        float[] hostDst = new float[elements];
+        Array.Fill(hostSrc, 3.14159f);
+
+        using var nv = GpuEngineFactory.TryCreateNvidiaEngine();
+        if (nv is not null) RunUnifiedBufferBench("CUDA (RTX 4060)", nv, hostSrc, hostDst, mb, iters);
+
+        AmdRdnaEngine? hip = null;
+        if (HipDriver.IsAvailable())
+        {
+            try { hip = new AmdRdnaEngine(); hip.Initialize(); } catch { hip?.Dispose(); hip = null; }
+        }
+        if (hip is not null)
+        {
+            using (hip) RunUnifiedBufferBench($"HIP ({hip.DeviceInfo.DeviceName})", hip, hostSrc, hostDst, mb, iters);
+        }
+
+        if (VulkanDriver.IsAvailable() && VulkanContext.IsSupported)
+        {
+            foreach (var d in VulkanContext.EnumerateDevices())
+            {
+                if (d.DeviceType == VulkanDriver.VK_PHYSICAL_DEVICE_TYPE_CPU) continue;
+                if (d.Name.Contains("Direct3D12", StringComparison.OrdinalIgnoreCase)) continue;
+                using var vk = new VulkanEngine(d.Ordinal);
+                vk.Initialize();
+                RunUnifiedBufferBench($"Vulkan ({vk.DeviceInfo.DeviceName})", vk, hostSrc, hostDst, mb, iters);
+            }
+        }
+
+        using var d3d = GpuEngineFactory.TryCreateD3D12Engine();
+        if (d3d is not null) RunUnifiedBufferBench($"D3D12 ({d3d.DeviceInfo.DeviceName})", d3d, hostSrc, hostDst, mb, iters);
+
+        Console.WriteLine();
+    }
+
+    private static void RunUnifiedBufferBench(string label, IGpuEngine engine, float[] hostSrc, float[] hostDst, double mb, int iters)
+    {
+        using var bufA = GpuBuffer<float>.Allocate(engine, hostSrc.Length);
+        using var bufB = GpuBuffer<float>.Allocate(engine, hostSrc.Length);
+
+        // Warmup
+        bufA.CopyFromHost(hostSrc);
+        bufB.CopyFromDevice(bufA);
+        bufB.CopyToHost(hostDst);
+        DeviceSync.Synchronize(engine);
+
+        var swH2D = Stopwatch.StartNew();
+        for (int i = 0; i < iters; i++) bufA.CopyFromHost(hostSrc);
+        DeviceSync.WaitForBuffer(bufA);
+        swH2D.Stop();
+
+        var swD2D = Stopwatch.StartNew();
+        for (int i = 0; i < iters; i++) bufB.CopyFromDevice(bufA);
+        DeviceSync.WaitForBuffer(bufB);
+        swD2D.Stop();
+
+        var swD2H = Stopwatch.StartNew();
+        for (int i = 0; i < iters; i++) bufB.CopyToHost(hostDst);
+        DeviceSync.WaitForBuffer(bufB);
+        swD2H.Stop();
+
+        double h2dMs = swH2D.Elapsed.TotalMilliseconds / iters;
+        double d2dMs = swD2D.Elapsed.TotalMilliseconds / iters;
+        double d2hMs = swD2H.Elapsed.TotalMilliseconds / iters;
+
+        using var pool = new GpuBufferPool<float>(engine);
+        var warm = pool.Rent(1024);
+        pool.Return(warm);
+        const int poolIters = 1000;
+        var swPool = Stopwatch.StartNew();
+        for (int i = 0; i < poolIters; i++)
+        {
+            var r = pool.Rent(1024);
+            pool.Return(r);
+        }
+        swPool.Stop();
+        double poolNs = swPool.Elapsed.TotalNanoseconds / poolIters;
+
+        Console.WriteLine(
+            $"  {label,-38} | HtoD: {mb / (h2dMs / 1000.0) / 1024.0,5:F2} GB/s ({h2dMs,5:F2} ms) | " +
+            $"DtoD: {mb / (d2dMs / 1000.0) / 1024.0,6:F2} GB/s ({d2dMs,5:F2} ms) | " +
+            $"DtoH: {mb / (d2hMs / 1000.0) / 1024.0,5:F2} GB/s ({d2hMs,5:F2} ms) | Pool Rent+Return: {poolNs,6:F1} ns");
     }
 }

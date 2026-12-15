@@ -809,6 +809,16 @@ public sealed unsafe class VulkanEngine : IGpuEngine
         Context.DownloadViaStaging(dstData, srcBuffer, srcOffset);
     }
 
+    /// <summary>
+    /// Performs a GPU-to-GPU device copy between two Vulkan buffers owned by this engine.
+    /// </summary>
+    public void CopyDeviceBuffer(VulkanDeviceBuffer destination, VulkanDeviceBuffer source, ulong bytes, ulong dstOffset = 0, ulong srcOffset = 0)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ArgumentNullException.ThrowIfNull(destination);
+        destination.CopyFrom(source, bytes, srcOffset, dstOffset);
+    }
+
     public void Synchronize()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

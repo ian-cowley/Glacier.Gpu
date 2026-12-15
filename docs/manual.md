@@ -4,12 +4,13 @@
 
 1. [Requirements & Installation](#1-requirements--installation)
 2. [Hardware Discovery (`GpuEngineFactory`)](#2-hardware-discovery-gpuenginefactory)
-3. [NVIDIA CUDA, Ring Buffer & CUDA Graphs](#3-nvidia-cuda-ring-buffer--cuda-graphs)
-4. [AMD HIP Unified Memory (`AmdRdnaEngine`)](#4-amd-hip-unified-memory-amdrdnaengine)
-5. [Direct3D 12 Compute & DirectML](#5-direct3d-12-compute--directml)
-6. [Vulkan 1.3 Compute (`VulkanEngine`)](#6-vulkan-13-compute-vulkanengine)
-7. [Heterogeneous Co-Execution & Kernel Compilation](#7-heterogeneous-co-execution--kernel-compilation)
-8. [Troubleshooting & Building](#8-troubleshooting--building)
+3. [Unified `GpuBuffer<T>`, `DeviceSync` & Staging Pools](#3-unified-gpubuffert-devicesync--staging-pools)
+4. [NVIDIA CUDA, Ring Buffer & CUDA Graphs](#4-nvidia-cuda-ring-buffer--cuda-graphs)
+5. [AMD HIP Unified Memory & `HsacoBundle` (`AmdRdnaEngine`)](#5-amd-hip-unified-memory--hsacobundle-amdrdnaengine)
+6. [Direct3D 12 Compute & DirectML](#6-direct3d-12-compute--directml)
+7. [Vulkan 1.3 Compute (`VulkanEngine`)](#7-vulkan-13-compute-vulkanengine)
+8. [Heterogeneous Co-Execution & Kernel Compilation](#8-heterogeneous-co-execution--kernel-compilation)
+9. [Troubleshooting & Building](#9-troubleshooting--building)
 
 ---
 
@@ -43,7 +44,42 @@ Explicit factory helpers return `null` when a backend is unavailable: `TryCreate
 
 ---
 
-## 3. NVIDIA CUDA, Ring Buffer & CUDA Graphs
+## 3. Unified `GpuBuffer<T>`, `DeviceSync` & Staging Pools
+
+In `v2.0.0`, `GpuBuffer<T>` supports full `CopyFromHost`, `CopyToHost`, `CopyFromDevice`, and element-offset slice transfers across CUDA, AMD HIP, Vulkan, Direct3D 12, and Apple Metal:
+
+```csharp
+using Glacier.Gpu.Common;
+using Glacier.Gpu.Factory;
+
+using IGpuEngine engine = GpuEngineFactory.CreateOptimalEngine();
+GpuMemoryCapabilities caps = GpuMemoryCapabilities.FromEngine(engine);
+
+using var host = PinnedHostBuffer<float>.AllocateOptimal(engine, 4096);
+host.Span.Fill(2.5f);
+
+using var devA = GpuBuffer<float>.Allocate(engine, 4096);
+using var devB = GpuBuffer<float>.Allocate(engine, 4096);
+
+devA.CopyFromHost(host.ReadOnlySpan);
+devB.CopyFromDevice(devA, srcElementOffset: 128, dstElementOffset: 256, elementCount: 64);
+DeviceSync.WaitForBuffer(devB);
+
+float[] slice = new float[64];
+devB.CopyToHost(slice, srcElementOffset: 256);
+
+// Reuse power-of-two device buffers across iterations
+using var pool = new GpuBufferPool<float>(engine);
+GpuBuffer<float> scratch = pool.Rent(1000); // allocates 1024-element bucket
+pool.Return(scratch);
+```
+
+- **Backend Factories:** `GpuBuffer<T>.AllocateCuda`, `AllocateHip`, `AllocateVulkan`, `FromVulkanSlice` (wraps `VulkanMegaArena` slices at their slab offset), `AllocateD3D12` (both `ID3D12Device` and `D3D12ComputeEngine` overloads), `AllocateMetal`, and polymorphic `Allocate(IGpuEngine, ...)`.
+- **Synchronization (`DeviceSync`):** Use `DeviceSync.Synchronize(engine)`, `DeviceSync.SynchronizeAll(...)`, `DeviceSync.WaitForBuffer(buf)`, or backend-specific helpers (`SynchronizeCuda`, `SynchronizeHip` via `hipDeviceSynchronize`, `SynchronizeVulkan`, `SynchronizeD3D12`, `SynchronizeMetal`).
+
+---
+
+## 4. NVIDIA CUDA, Ring Buffer & CUDA Graphs
 
 ### `NvidiaSassEngine` & `GpuBuffer<T>`
 
@@ -97,7 +133,7 @@ If graph capture fails on a driver/sequence, `CudaGraphExecutor` sets `IsFallbac
 
 ---
 
-## 4. AMD HIP Compute & Unified Memory (`AmdRdnaEngine`)
+## 5. AMD HIP Compute, Unified Memory & `HsacoBundle` (`AmdRdnaEngine`)
 
 `AmdRdnaEngine` initializes AMD HIP (`amdhip64_7.dll` / `amdhip64_6.dll` / `amdhip64.dll` / `libamdhip64.so`). It detects RDNA (`Wave32`) and CDNA (`Wave64`) architectures (`WarpSize` and `GcnArchName`). It also allocates host-mapped unified buffers, loads HSACO modules, and dispatches compute kernels:
 
@@ -118,13 +154,14 @@ using UnifiedMemoryBlock<float> block = amd.AllocateZeroCopy<float>(4096);
 block.Span.Fill(1.25f);
 ```
 
-- Use `LoadModule`, `GetFunction`, `LaunchKernel`, and `UnloadModule` to run custom Code Object V5 HSACO modules on RDNA (`gfx1100`–`gfx1201`) or CDNA (`gfx90a`–`gfx950`) devices.
-- Call `HipDriver.IsHipRtcAvailable()` before `HipDriver.TryCompileWithHipRtc(...)` when probing for optional runtime `hiprtc` compilation.
-- On Windows `amdhip64*.dll`, call `amd.Synchronize()` (`hipDeviceSynchronize()`) or `HipDriver.StreamSynchronize()` instead of `HipDriver.CtxSynchronize()`.
+- Use `LoadModule`, `LoadModuleForCurrentArch`, `GetFunction`, `LaunchKernel`, and `UnloadModule` to run custom Code Object V5 HSACO modules on RDNA (`gfx1100`–`gfx1201`) or CDNA (`gfx90a`–`gfx950`) devices.
+- Inspect and validate multi-arch `__CLANG_OFFLOAD_BUNDLE__` blobs in pure C# via `HsacoBundle.Inspect`, `HsacoBundle.ValidateCov5` (catches COv6 binaries that trigger error `303` on Windows `amdhip64*.dll`), `HsacoBundle.ExtractTargetElf`, `HsacoBundle.CreateBundle`, and `AmdRdnaEngine.InspectEmbeddedHsaco()`.
+- Call `HipDriver.IsHipRtcAvailable()` before `HipDriver.TryCompileCov5WithHipRtc(...)` or `HipDriver.TryCompileWithHipRtc(...)` when probing for optional runtime `hiprtc` compilation.
+- On Windows `amdhip64*.dll`, call `amd.Synchronize()` / `DeviceSync.SynchronizeHip()` (`hipDeviceSynchronize()`) or `HipDriver.StreamSynchronize()` instead of `HipDriver.CtxSynchronize()`.
 
 ---
 
-## 5. Direct3D 12 Compute & DirectML
+## 6. Direct3D 12 Compute & DirectML
 
 ### `D3D12ComputeEngine`
 
@@ -185,7 +222,7 @@ d3d12.DownloadBuffer<float>(devBuf, zeroCopy.Span);
 
 ---
 
-## 6. Vulkan 1.3 Compute (`VulkanEngine`)
+## 7. Vulkan 1.3 Compute (`VulkanEngine`)
 
 ### Capability Probing (`Wave32`, `CoopMatrix`, `BDA`, `dp4a`)
 
@@ -252,7 +289,7 @@ Use `UploadViaStaging` and `DownloadViaStaging` to copy between host memory and 
 
 ---
 
-## 7. Heterogeneous Co-Execution & Kernel Compilation
+## 8. Heterogeneous Co-Execution & Kernel Compilation
 
 ### `HeterogeneousEngine`
 
@@ -266,7 +303,7 @@ Runs concurrent compute on an initialized `NvidiaSassEngine` alongside `AmdRdnaE
 
 ---
 
-## 8. Troubleshooting & Building
+## 9. Troubleshooting & Building
 
 - **Windows WDDM TDR resets (`DXGI_ERROR_DEVICE_REMOVED`):** Windows resets display GPUs if a compute dispatch runs continuously past ~2 seconds. Keep dispatches bounded, call `ringBuffer.Shutdown()` before exit, or use a secondary compute-only device.
 - **SpinWait timeouts:** If `PersistentRingBuffer.SubmitAndWait` throws `TimeoutException`, confirm device buffer addresses are valid and `ringBuffer.Shutdown()` has not already stopped the worker.

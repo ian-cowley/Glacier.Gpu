@@ -27,16 +27,16 @@ dotnet run --project benchmarks/Glacier.Gpu.Benchmarks/Glacier.Gpu.Benchmarks.cs
 
 | Engine / Operation | Device | Measured Result |
 | :--- | :--- | :--- |
-| `cuLaunchKernel` baseline (`10,000` iters) | NVIDIA RTX 4060 Laptop | `11.223 us` (`89,102 launches/s`) |
-| `PersistentRingBuffer.Enqueue` (`10,000` iters) | NVIDIA RTX 4060 Laptop | **1.628 us** (`614,104 tasks/s`, `6.9x` faster enqueue) |
-| `MeasureRingBufferLatency` (`10,000` iters) | NVIDIA RTX 4060 Laptop | `9,586.809 us` round-trip batch (`verified=True`) |
-| `NvidiaSassEngine.BenchmarkFmaCompute` (`4M` elems x `250`) | NVIDIA RTX 4060 Laptop | **13.62 TFLOPS** (`1.23 ms`) |
-| `AmdRdnaEngine.BenchmarkUnifiedBandwidth` (`hipMemcpy` D2D `256 MB`) | AMD Radeon 890M (`gfx1150`, Wave32) | **32.23 GB/s** (`7.76 ms`) |
-| `AmdRdnaEngine.TestZeroCopyDirectAccess` (HSACO `zero_copy_verify`) | AMD Radeon 890M (`gfx1150`, Wave32) | **71.70 us** (`verified=True`) |
-| `AmdRdnaEngine.BenchmarkWaveGemv` (`1000x2048` HSACO `wave_gemv_f32`) | AMD Radeon 890M (`gfx1150`, Wave32) | **123.66 us** (**66.34 GB/s**, `verified=True`) |
-| `AmdRdnaEngine.BenchmarkFmaCompute` (`1M` elems x `250` HSACO) | AMD Radeon 890M (`gfx1150`, Wave32) | **2.47 TFLOPS** (`1.70 ms`) |
-| `D3D12ComputeEngine.MeasureCommandListDispatchLatency` (`200` iters) | AMD Radeon 890M | **14.46 us** dispatch / **88.49 us** round-trip (`verified=True`) |
-| `HeterogeneousEngine.RunConcurrentWorkload` | RTX 4060 + Radeon 890M | **112.74 ms** total (`13.32 TFLOPS` NV + `35.51 GB/s` AMD DMA) |
+| `cuLaunchKernel` baseline (`10,000` iters) | NVIDIA RTX 4060 Laptop | `10.495 us` (`95,280 launches/s`) |
+| `PersistentRingBuffer.Enqueue` (`10,000` iters) | NVIDIA RTX 4060 Laptop | **1.118 us** (`894,150 tasks/s`, `9.4x` faster enqueue) |
+| `MeasureRingBufferLatency` (`10,000` iters) | NVIDIA RTX 4060 Laptop | `9,480.347 us` round-trip batch (`verified=True`) |
+| `NvidiaSassEngine.BenchmarkFmaCompute` (`4M` elems x `250`) | NVIDIA RTX 4060 Laptop | **13.63 TFLOPS** (`1.23 ms`) |
+| `AmdRdnaEngine.BenchmarkUnifiedBandwidth` (`hipMemcpy` D2D `256 MB`) | AMD Radeon 890M (`gfx1150`, Wave32) | **36.80 GB/s** (`6.79 ms`) |
+| `AmdRdnaEngine.TestZeroCopyDirectAccess` (HSACO `zero_copy_verify`) | AMD Radeon 890M (`gfx1150`, Wave32) | **23.40 us** (`verified=True`) |
+| `AmdRdnaEngine.BenchmarkWaveGemv` (`1000x2048` HSACO `wave_gemv_f32`) | AMD Radeon 890M (`gfx1150`, Wave32) | **105.96 us** (**77.43 GB/s**, `verified=True`) |
+| `AmdRdnaEngine.BenchmarkFmaCompute` (`1M` elems x `250` HSACO) | AMD Radeon 890M (`gfx1150`, Wave32) | **2.75 TFLOPS** (`1.52 ms`) |
+| `D3D12ComputeEngine.MeasureCommandListDispatchLatency` (`200` iters) | AMD Radeon 890M | **7.71 us** dispatch / **76.18 us** round-trip (`verified=True`) |
+| `HeterogeneousEngine.RunConcurrentWorkload` | RTX 4060 + Radeon 890M | **114.87 ms** total (`13.36 TFLOPS` NV + `39.65 GB/s` AMD DMA) |
 
 ## 2. CUDA Graph DAG Replay vs Direct Launch (Benchmark 4)
 
@@ -44,8 +44,8 @@ Workload: `16`-kernel `VectorAdd` chain (`N=4096`, `1,000` iterations, `RTX 4060
 
 | Execution Mode | Latency per 16-Kernel Batch | Notes |
 | :--- | ---: | :--- |
-| Direct stream `cuLaunchKernel` loop | `160.40 us` (`10.02 us/kernel`) | Standard driver submission |
-| `CudaGraphExecutor.Replay` | **30.05 us** (`40 B` alloc) | **5.34x faster** (`130.35 us` saved/batch) |
+| Direct stream `cuLaunchKernel` loop | `174.17 us` (`10.89 us/kernel`) | Standard driver submission |
+| `CudaGraphExecutor.Replay` | **31.62 us** (`40 B` alloc) | **5.51x faster** (`142.55 us` saved/batch) |
 
 ## 3. Direct3D 12 Wave32 vs Wave64 GEMV on AMD Radeon 890M (Benchmark 2)
 
@@ -53,17 +53,17 @@ Workload: `1,000` rows x `2,048` columns FP32 GEMV (`50` iterations):
 
 | Workgroup Wave Mode | Measured Pass Latency | Relative Speed |
 | :--- | ---: | :---: |
-| Wave64 (`[numthreads(64, 1, 1)]`) | `102.3 us` | Baseline |
-| Wave32 (`[numthreads(32, 2, 1)]`) | **94.9 us** | **+7.3% faster (`1.08x`)** |
+| Wave64 (`[numthreads(64, 1, 1)]`) | `101.9 us` | Baseline |
+| Wave32 (`[numthreads(32, 2, 1)]`) | **89.5 us** | **+12.2% faster (`1.14x`)** |
 
 ## 4. Vulkan 1.3 Persistent `HOST_CACHED` Staging Throughput (Benchmark 5)
 
 | Vulkan Device & Driver | `dp4a` / `PreferStaging` | `16 MB` Upload / Download | `36 MB` Upload / Download |
 | :--- | :---: | :--- | :--- |
-| **NVIDIA RTX 4060 Laptop** (`1.4.357`, `7,956 MB` BAR) | `True` / `False` | `1.90 ms` (**8.23 GB/s**) / `1.89 ms` (**8.26 GB/s**) | `4.30 ms` (**8.18 GB/s**) / `4.30 ms` (**8.17 GB/s**) |
-| **D3D12 (RTX 4060 Laptop)** (`1.2.359`, `0 MB` BAR) | `True` / `True` | `2.02 ms` (**7.72 GB/s**) / `2.35 ms` (**6.64 GB/s**) | `4.48 ms` (**7.85 GB/s**) / `4.67 ms` (**7.52 GB/s**) |
-| **AMD Radeon 890M** (`1.4.359`, `10,936 MB` BAR) | `True` / `False` | `1.10 ms` (**14.24 GB/s**) / `1.05 ms` (**14.84 GB/s**) | `2.42 ms` (**14.52 GB/s**) / `2.38 ms` (**14.80 GB/s**) |
-| **D3D12 (Radeon 890M)** (`1.2.359`, `15,892 MB` BAR) | `True` / `False` | `1.41 ms` (**11.10 GB/s**) / `1.36 ms` (**11.52 GB/s**) | `2.75 ms` (**12.76 GB/s**) / `2.46 ms` (**14.30 GB/s**) |
+| **NVIDIA RTX 4060 Laptop** (`1.4.357`, `7,956 MB` BAR) | `True` / `False` | `1.99 ms` (**7.83 GB/s**) / `1.97 ms` (**7.91 GB/s**) | `4.68 ms` (**7.51 GB/s**) / `4.63 ms` (**7.59 GB/s**) |
+| **D3D12 (RTX 4060 Laptop)** (`1.2.359`, `0 MB` BAR) | `True` / `True` | `1.97 ms` (**7.94 GB/s**) / `1.92 ms` (**8.12 GB/s**) | `4.40 ms` (**7.99 GB/s**) / `4.49 ms` (**7.82 GB/s**) |
+| **AMD Radeon 890M** (`1.4.359`, `10,936 MB` BAR) | `True` / `False` | `1.15 ms` (**13.65 GB/s**) / `1.27 ms` (**12.34 GB/s**) | `2.39 ms` (**14.73 GB/s**) / `2.37 ms` (**14.86 GB/s**) |
+| **D3D12 (Radeon 890M)** (`1.2.359`, `15,892 MB` BAR) | `True` / `False` | `1.12 ms` (**13.93 GB/s**) / `1.09 ms` (**14.33 GB/s**) | `2.49 ms` (**14.15 GB/s**) / `2.36 ms` (**14.90 GB/s**) |
 
 ## 5. Vulkan 2 MiB `VulkanMegaArena`, BDA Zero-Descriptor Dispatch & Capability Probing (Benchmark 7)
 
@@ -71,12 +71,24 @@ Workload: `500` sequential `16 KB` alloc/free cycles (`vkAllocateMemory` vs `Vul
 
 | Vulkan Physical Device | Capabilities Probed | `500x 16 KB` Alloc+Free (Legacy -> Arena) | Dispatch Latency & Managed Alloc (Legacy -> BDA Zero-Desc -> 16x Batch) |
 | :--- | :--- | :--- | :--- |
-| **NVIDIA RTX 4060 Laptop** | `Sg=32 [32..32], ReqSg32=True, BDA=True, CoopMat(F16=True, I8=False)` | `653.14 us` -> **0.070 us/buf** (**9,330.5x**) | `83.08 us (424 B)` -> **82.85 us (0 B, 1.00x)** -> **9.64 us/k (1 B/batch, 8.62x)** |
-| **AMD Radeon 890M** | `Sg=64 [32..64], ReqSg32=True, BDA=True, CoopMat(F16=True, I8=True)` | `600.81 us` -> **0.088 us/buf** (**6,796.5x**) | `87.74 us (424 B)` -> **88.78 us (0 B, 0.99x)** -> **7.15 us/k (1 B/batch, 12.28x)** |
+| **NVIDIA RTX 4060 Laptop** | `Sg=32 [32..32], ReqSg32=True, BDA=True, CoopMat(F16=True, I8=False)` | `518.39 us` -> **0.070 us/buf** (**7,426.8x**) | `64.28 us (424 B)` -> **65.61 us (0 B, 0.98x)** -> **8.26 us/k (1 B/batch, 7.78x)** |
+| **AMD Radeon 890M** | `Sg=64 [32..64], ReqSg32=True, BDA=True, CoopMat(F16=True, I8=True)` | `504.11 us` -> **0.087 us/buf** (**5,794.4x**) | `77.82 us (424 B)` -> **71.45 us (0 B, 1.09x)** -> **5.81 us/k (1 B/batch, 13.38x)** |
+
+## 6. v2.0.0 Unified `GpuBuffer<T>` Transfers & `GpuBufferPool<T>` Reuse (Benchmark 8)
+
+Workload: `16 MB` (`4,194,304` `float`s) `CopyFromHost` (`HtoD`), `CopyFromDevice` (`DtoD`), and `CopyToHost` (`DtoH`) across `10` iterations, plus `1,000` `GpuBufferPool<float>` `Rent` + `Return` cycles (`1,024` elements):
+
+| Backend & Physical Device | `HtoD` (`16 MB`) | `DtoD` (`16 MB`) | `DtoH` (`16 MB`) | `GpuBufferPool` Rent+Return |
+| :--- | ---: | ---: | ---: | ---: |
+| **CUDA** (`RTX 4060 Laptop`) | `11.22 GB/s` (`1.39 ms`) | **248.77 GB/s** (`0.06 ms`) | `11.62 GB/s` (`1.34 ms`) | `69.9 ns` |
+| **AMD HIP** (`Radeon 890M`, `gfx1150`) | `14.98 GB/s` (`1.04 ms`) | `28.11 GB/s` (`0.56 ms`) | **16.73 GB/s** (`0.93 ms`) | `68.6 ns` |
+| **Vulkan** (`RTX 4060 Laptop`) | `10.27 GB/s` (`1.52 ms`) | `66.75 GB/s` (`0.23 ms`) | `8.31 GB/s` (`1.88 ms`) | `328.6 ns` |
+| **Vulkan** (`Radeon 890M`) | **39.06 GB/s** (`0.40 ms`) | `25.70 GB/s` (`0.61 ms`) | `14.61 GB/s` (`1.07 ms`) | `152.4 ns` |
+| **Direct3D 12** (`Radeon 890M`) | `6.34 GB/s` (`2.47 ms`) | `33.14 GB/s` (`0.47 ms`) | `5.77 GB/s` (`2.71 ms`) | **43.7 ns** |
 
 ---
 
-## 6. DirectML Graph Delegate & Metal Dispatch (`BenchmarkDotNet v0.15.8 ShortRun`)
+## 7. DirectML Graph Delegate & Metal Dispatch (`BenchmarkDotNet v0.15.8 ShortRun`)
 
 > [!NOTE]
 > The Apple Silicon Metal backend is **experimental — not yet run on Apple hardware**. Metal numbers below use `mock runtime — measures managed dispatch overhead only, not GPU performance`.
