@@ -62,6 +62,7 @@ dotnet test Glacier.Gpu.slnx -c Release
 
 ## Next Steps
 
+- Continue to [Tutorial 02: Glacier.Gpu v2.0.0 Deep Dive](02_v2_deep_dive.md) for `GpuBufferPool<T>`, `CudaGraphExecutor`, `HsacoBundle` COv5 validation, and `VulkanMegaArena`.
 - Read the [User Manual](../manual.md) for `PersistentRingBuffer`, `CudaGraphExecutor`, `AmdRdnaEngine` HSACO kernels, `VulkanMegaArena`, and TDR troubleshooting.
 - Review [Architecture](../architecture.md) for the 64-byte `GpuWorkTask` descriptor layout and driver isolation rules.
 - Check [Benchmarks](../benchmarks.md) for measured CUDA Graph, HIP, Direct3D 12, DirectML, and Vulkan results.
