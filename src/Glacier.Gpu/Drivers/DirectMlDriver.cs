@@ -42,9 +42,11 @@ public static class DirectMlDriver
         if (!OperatingSystem.IsWindows()) return false;
         try
         {
-            bool dmlOk = NativeLibrary.TryLoad(DirectMlLib, out IntPtr hDml) && hDml != IntPtr.Zero;
-            bool d3dOk = NativeLibrary.TryLoad(D3D12Lib, out IntPtr hD3d) && hD3d != IntPtr.Zero;
-            bool dxgiOk = NativeLibrary.TryLoad(DxgiLib, out IntPtr hDxgi) && hDxgi != IntPtr.Zero;
+            var asm = typeof(DirectMlDriver).Assembly;
+            bool dmlOk = (NativeLibrary.TryLoad(DirectMlLib, asm, DllImportSearchPath.System32, out IntPtr hDml) ||
+                          NativeLibrary.TryLoad(DirectMlLib, asm, DllImportSearchPath.ApplicationDirectory, out hDml)) && hDml != IntPtr.Zero;
+            bool d3dOk = NativeLibrary.TryLoad(D3D12Lib, asm, DllImportSearchPath.System32, out IntPtr hD3d) && hD3d != IntPtr.Zero;
+            bool dxgiOk = NativeLibrary.TryLoad(DxgiLib, asm, DllImportSearchPath.System32, out IntPtr hDxgi) && hDxgi != IntPtr.Zero;
             return dmlOk && d3dOk && dxgiOk;
         }
         catch
@@ -58,7 +60,9 @@ public static class DirectMlDriver
         if (!OperatingSystem.IsWindows()) return false;
         try
         {
-            if (!NativeLibrary.TryLoad(DirectMlLib, out IntPtr hDml) || hDml == IntPtr.Zero)
+            var asm = typeof(DirectMlDriver).Assembly;
+            if (!(NativeLibrary.TryLoad(DirectMlLib, asm, DllImportSearchPath.System32, out IntPtr hDml) ||
+                  NativeLibrary.TryLoad(DirectMlLib, asm, DllImportSearchPath.ApplicationDirectory, out hDml)) || hDml == IntPtr.Zero)
                 return false;
             return NativeLibrary.TryGetExport(hDml, "DMLCreateDevice1", out _);
         }

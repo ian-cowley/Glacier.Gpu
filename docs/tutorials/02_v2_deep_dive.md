@@ -61,7 +61,7 @@ For microsecond-latency vector ops (`TaskOpCode.VectorAdd`, `TaskOpCode.VectorFm
 
 ## 3. AMD ROCm/HIP Code Object V5 (`AmdRdnaEngine` & `HsacoBundle`)
 
-On Windows `amdhip64*.dll`, loading a Code Object V6 (`COv6`) binary fails with HIP error `303` (`hipErrorInvalidImage`)—an error code whose brevity somehow makes it more insulting. `HsacoBundle.Inspect` and `HsacoBundle.ValidateCov5` catch COv6 mismatches before `hipModuleLoadData` sees them:
+On Windows `amdhip64*.dll`, loading a Code Object V6 (`COv6`) binary fails with HIP error `303` (`hipErrorSharedObjectInitFailed`)—an error code whose brevity somehow makes it more insulting. `HsacoBundle.TryInspect` and `HsacoBundle.ValidateCov5` catch COv6 mismatches before `hipModuleLoadData` sees them:
 
 ```csharp
 using Glacier.Gpu.Compilation;
@@ -74,8 +74,11 @@ if (HipDriver.IsAvailable())
     amd.Initialize();
     Console.WriteLine($"{amd.DeviceInfo.Architecture} | Wave{amd.DeviceInfo.WarpSize} | gcn={amd.GcnArchName}");
 
-    byte[] embedded = AmdRdnaEngine.InspectEmbeddedHsaco();
-    HsacoBundle.ValidateCov5(embedded);
+    HsacoBundleInfo? info = AmdRdnaEngine.InspectEmbeddedHsaco();
+    if (info is not null)
+    {
+        Console.WriteLine($"Bundle entries: {info.Entries.Count}");
+    }
     DeviceSync.SynchronizeHip();
 }
 ```

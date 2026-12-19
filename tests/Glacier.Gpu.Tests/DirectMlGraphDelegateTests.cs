@@ -42,8 +42,17 @@ public class DirectMlGraphDelegateTests
             allowSoftwareFallback: true,
             overrideAdapters: adapters,
             overrideDirectMlAvailable: true);
-        Assert.Equal(DirectMlExecutionMode.HardwareDirectMl, npuDelegate.ExecutionMode);
+        // Honest reporting: native IDMLDevice1 execution is not yet wired, so managed fallback is reported.
+        Assert.Equal(DirectMlExecutionMode.SoftwareFallback, npuDelegate.ExecutionMode);
+        Assert.False(npuDelegate.IsHardwareAccelerated);
         Assert.Equal(GpuDeviceType.DirectMlNpu, npuDelegate.TargetDeviceType);
+
+        Assert.Throws<NotSupportedException>(() =>
+            new DirectMlGraphDelegate(
+                DirectMlAdapterPreference.NpuOnly,
+                allowSoftwareFallback: false,
+                overrideAdapters: adapters,
+                overrideDirectMlAvailable: true));
     }
 
     [Fact]

@@ -398,6 +398,8 @@ public sealed class CompiledDirectMlGraph : IDisposable
                 throw new KeyNotFoundException($"Missing required graph input tensor '{inputName}'.");
 
             var desc = Definition.Tensors[inputName];
+            if (desc.DataType != DirectMlDataType.Float32)
+                throw new NotSupportedException($"Managed DirectML fallback supports Float32 tensors only; got {desc.DataType} for '{inputName}'.");
             if (buf.Length != desc.ElementCount)
                 throw new ArgumentException($"Input '{inputName}' length {buf.Length} does not match expected {desc.ElementCount}.", nameof(inputs));
 
@@ -408,6 +410,8 @@ public sealed class CompiledDirectMlGraph : IDisposable
         {
             var node = Definition.Nodes[i];
             var outDesc = Definition.Tensors[node.Output];
+            if (outDesc.DataType != DirectMlDataType.Float32)
+                throw new NotSupportedException($"Managed DirectML fallback supports Float32 tensors only; got {outDesc.DataType} for '{node.Output}'.");
             env[node.Output] = ExecuteNode(node, outDesc, env, Definition.Tensors);
         }
 
@@ -662,7 +666,8 @@ public sealed class DirectMlGraphDelegate : IDisposable
     public DirectMlExecutionMode ExecutionMode { get; }
     public DirectMlDriver.DxgiAdapterInfo? SelectedAdapter => _selectedAdapter;
     public GpuDeviceType TargetDeviceType => _targetDeviceType;
-    public bool IsHardwareAccelerated => ExecutionMode == DirectMlExecutionMode.HardwareDirectMl;
+    /// <summary>Gets whether execution runs on native DirectML hardware. Currently <c>false</c> because graph operators run on the managed fallback.</summary>
+    public bool IsHardwareAccelerated => false;
 
     public DirectMlGraphDelegate(
         DirectMlAdapterPreference preference = DirectMlAdapterPreference.AutoNpuFirst,
@@ -677,12 +682,15 @@ public sealed class DirectMlGraphDelegate : IDisposable
         _selectedAdapter = DirectMlDriver.SelectAdapter(adapters, preference, adapterIndex);
 
         _isHardwareAvailable = nativeAvailable && _selectedAdapter != null;
-        if (!_isHardwareAvailable && !_allowSoftwareFallback)
-            throw new PlatformNotSupportedException("DirectML runtime or compatible NPU/GPU adapter is unavailable.");
+        if (!_allowSoftwareFallback)
+        {
+            if (!_isHardwareAvailable)
+                throw new PlatformNotSupportedException("DirectML runtime or compatible NPU/GPU adapter is unavailable.");
+            throw new NotSupportedException("Native DirectML IDMLDevice1 graph execution is not yet implemented; pass allowSoftwareFallback: true to run the managed fallback.");
+        }
 
-        ExecutionMode = _isHardwareAvailable
-            ? DirectMlExecutionMode.HardwareDirectMl
-            : DirectMlExecutionMode.SoftwareFallback;
+        // Report SoftwareFallback honestly until native IDMLCompiledOperator dispatch replaces the managed C# loops.
+        ExecutionMode = DirectMlExecutionMode.SoftwareFallback;
 
         _targetDeviceType = ResolveDeviceType(_selectedAdapter);
     }

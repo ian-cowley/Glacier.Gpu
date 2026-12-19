@@ -596,6 +596,8 @@ public sealed unsafe class GpuBuffer<T> : IDisposable where T : unmanaged
         else
         {
             CuDriver.Check(CuDriver.MemcpyHtoDAsync(dstPtr, (IntPtr)pHost, byteCount, stream), "cuMemcpyHtoDAsync");
+            // Wait before exiting the fixed block so the managed host span stays pinned until DMA completes.
+            CuDriver.Check(CuDriver.StreamSynchronize(stream), "cuStreamSynchronize");
         }
     }
 
@@ -615,6 +617,8 @@ public sealed unsafe class GpuBuffer<T> : IDisposable where T : unmanaged
         else
         {
             HipDriver.Check(HipDriver.MemcpyHtoDAsync(dstPtr, (IntPtr)pHost, byteCount, stream), "hipMemcpyHtoDAsync");
+            // Wait before exiting the fixed block so the managed host span stays pinned until DMA completes.
+            HipDriver.Check(HipDriver.StreamSynchronize(stream), "hipStreamSynchronize");
         }
     }
 
@@ -744,6 +748,8 @@ public sealed unsafe class GpuBuffer<T> : IDisposable where T : unmanaged
         else
         {
             CuDriver.Check(CuDriver.MemcpyDtoHAsync((IntPtr)pHost, srcPtr, byteCount, stream), "cuMemcpyDtoHAsync");
+            // Wait before exiting the fixed block so the managed host span stays pinned until DMA completes.
+            CuDriver.Check(CuDriver.StreamSynchronize(stream), "cuStreamSynchronize");
         }
     }
 
@@ -763,6 +769,8 @@ public sealed unsafe class GpuBuffer<T> : IDisposable where T : unmanaged
         else
         {
             HipDriver.Check(HipDriver.MemcpyDtoHAsync((IntPtr)pHost, srcPtr, byteCount, stream), "hipMemcpyDtoHAsync");
+            // Wait before exiting the fixed block so the managed host span stays pinned until DMA completes.
+            HipDriver.Check(HipDriver.StreamSynchronize(stream), "hipStreamSynchronize");
         }
     }
 

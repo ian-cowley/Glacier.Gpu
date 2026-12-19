@@ -621,12 +621,13 @@ public static unsafe partial class HipDriver
     {
         try
         {
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            if (OperatingSystem.IsWindows())
             {
+                var asm = typeof(HipDriver).Assembly;
                 string[] candidates = ["hiprtc.dll", "hiprtc0700.dll", "hiprtc0600.dll", "hiprtc0507.dll", "amdhiprtc64.dll"];
                 foreach (string name in candidates)
                 {
-                    if (NativeLibrary.TryLoad(name, out IntPtr handle) && handle != IntPtr.Zero)
+                    if (NativeLibrary.TryLoad(name, asm, DllImportSearchPath.System32, out IntPtr handle) && handle != IntPtr.Zero)
                         return handle;
                 }
             }
