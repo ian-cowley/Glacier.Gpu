@@ -116,9 +116,9 @@ public static unsafe partial class VulkanDriver
     {
         try
         {
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            if (OperatingSystem.IsWindows())
             {
-                return NativeLibrary.TryLoad("vulkan-1.dll", out IntPtr handle) && handle != IntPtr.Zero;
+                return NativeLibrary.TryLoad("vulkan-1.dll", typeof(VulkanDriver).Assembly, DllImportSearchPath.System32, out IntPtr handle) && handle != IntPtr.Zero;
             }
             else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
             {

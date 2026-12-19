@@ -253,9 +253,9 @@ using VulkanMegaArena arena = vk.CreateMegaArena(
     preferHostMapped: true,
     hostCached: false);
 
-VulkanBufferSlice sliceA = arena.Allocate(4096 * sizeof(float));
+VulkanBufferSlice sliceA = arena.AllocateBytes(4096 * sizeof(float));
 sliceA.AsSpan<float>().Fill(1.0f);
-// Read sliceA.DeviceAddress for BDA push-constant kernels, then arena.Free(sliceA)
+// Read sliceA.DeviceAddress for BDA push-constant kernels; call arena.Reset() to reclaim all slabs.
 ```
 
 ### BDA Zero-Descriptor Dispatch & `VulkanCommandBatch`

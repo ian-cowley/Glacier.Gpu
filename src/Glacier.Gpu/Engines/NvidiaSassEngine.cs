@@ -174,78 +174,95 @@ public sealed unsafe class NvidiaSassEngine : IGpuEngine
 
         const int DefaultRingCapacity = 64;
         nuint taskBytes = (nuint)(sizeof(GpuWorkTask) * DefaultRingCapacity);
-        CuDriver.Check(CuDriver.MemHostAlloc(
-            out _hostTaskPtr,
-            taskBytes,
-            CuDriver.CU_MEMHOSTALLOC_DEVICEMAP | CuDriver.CU_MEMHOSTALLOC_PORTABLE),
-            "cuMemHostAlloc");
-        CuDriver.Check(CuDriver.MemHostGetDevicePointer(out _devTaskPtr, _hostTaskPtr, 0), "cuMemHostGetDevicePointer");
-        CuDriver.Check(CuDriver.MemAlloc(out _devSyncPtr, 8), "cuMemAlloc(sync)");
-        CuDriver.Check(CuDriver.MemsetD8(_devSyncPtr, 0, 8), "cuMemsetD8(sync)");
-        CuDriver.Check(CuDriver.StreamCreate(out _workerStream, CuDriver.CU_STREAM_NON_BLOCKING), "cuStreamCreate(non-blocking)");
+        try
+        {
+            CuDriver.Check(CuDriver.MemHostAlloc(
+                out _hostTaskPtr,
+                taskBytes,
+                CuDriver.CU_MEMHOSTALLOC_DEVICEMAP | CuDriver.CU_MEMHOSTALLOC_PORTABLE),
+                "cuMemHostAlloc");
+            CuDriver.Check(CuDriver.MemHostGetDevicePointer(out _devTaskPtr, _hostTaskPtr, 0), "cuMemHostGetDevicePointer");
+            CuDriver.Check(CuDriver.MemAlloc(out _devSyncPtr, 8), "cuMemAlloc(sync)");
+            CuDriver.Check(CuDriver.MemsetD8(_devSyncPtr, 0, 8), "cuMemsetD8(sync)");
+            CuDriver.Check(CuDriver.StreamCreate(out _workerStream, CuDriver.CU_STREAM_NON_BLOCKING), "cuStreamCreate(non-blocking)");
 
-        _ringBuffer = new PersistentRingBuffer(
-            _hostTaskPtr,
-            _devTaskPtr,
-            DefaultRingCapacity,
-            shutdownAction: () =>
-            {
-                if (_ctx != IntPtr.Zero && _workerStream != IntPtr.Zero)
+            _ringBuffer = new PersistentRingBuffer(
+                _hostTaskPtr,
+                _devTaskPtr,
+                DefaultRingCapacity,
+                shutdownAction: () =>
                 {
-                    CuDriver.CtxSetCurrent(_ctx);
-                    CuDriver.StreamSynchronize(_workerStream);
-                }
-            },
-            disposeAction: () =>
-            {
-                if (_ctx != IntPtr.Zero)
+                    if (_ctx != IntPtr.Zero && _workerStream != IntPtr.Zero)
+                    {
+                        CuDriver.CtxSetCurrent(_ctx);
+                        CuDriver.StreamSynchronize(_workerStream);
+                    }
+                },
+                disposeAction: () =>
                 {
-                    CuDriver.CtxSetCurrent(_ctx);
-                    if (_workerStream != IntPtr.Zero)
+                    if (_ctx != IntPtr.Zero)
                     {
-                        CuDriver.StreamDestroy(_workerStream);
-                        _workerStream = IntPtr.Zero;
+                        CuDriver.CtxSetCurrent(_ctx);
+                        if (_workerStream != IntPtr.Zero)
+                        {
+                            CuDriver.StreamDestroy(_workerStream);
+                            _workerStream = IntPtr.Zero;
+                        }
+                        if (_devSyncPtr != IntPtr.Zero)
+                        {
+                            CuDriver.MemFree(_devSyncPtr);
+                            _devSyncPtr = IntPtr.Zero;
+                        }
+                        if (_hostTaskPtr != IntPtr.Zero)
+                        {
+                            CuDriver.MemFreeHost(_hostTaskPtr);
+                            _hostTaskPtr = IntPtr.Zero;
+                            _devTaskPtr = IntPtr.Zero;
+                        }
                     }
-                    if (_devSyncPtr != IntPtr.Zero)
-                    {
-                        CuDriver.MemFree(_devSyncPtr);
-                        _devSyncPtr = IntPtr.Zero;
-                    }
-                    if (_hostTaskPtr != IntPtr.Zero)
-                    {
-                        CuDriver.MemFreeHost(_hostTaskPtr);
-                        _hostTaskPtr = IntPtr.Zero;
-                        _devTaskPtr = IntPtr.Zero;
-                    }
-                }
-                _ringBuffer = null;
-            });
+                    _ringBuffer = null;
+                });
 
-        int smCount = Math.Max(1, _deviceInfo?.ComputeUnitsOrSms > 0
-            ? _deviceInfo.ComputeUnitsOrSms
-            : CuDriver.GetMultiprocessorCount(_device));
-        IntPtr devTask = _devTaskPtr;
-        uint ringMask = DefaultRingCapacity - 1;
-        IntPtr devSync = _devSyncPtr;
-        void** launchParams = stackalloc void*[3];
-        launchParams[0] = &devTask;
-        launchParams[1] = &ringMask;
-        launchParams[2] = &devSync;
+            int smCount = Math.Max(1, _deviceInfo?.ComputeUnitsOrSms > 0
+                ? _deviceInfo.ComputeUnitsOrSms
+                : CuDriver.GetMultiprocessorCount(_device));
+            IntPtr devTask = _devTaskPtr;
+            uint ringMask = DefaultRingCapacity - 1;
+            IntPtr devSync = _devSyncPtr;
+            void** launchParams = stackalloc void*[3];
+            launchParams[0] = &devTask;
+            launchParams[1] = &ringMask;
+            launchParams[2] = &devSync;
 
-        CuDriver.Check(CuDriver.LaunchKernel(
-            _fnWorker,
-            (uint)smCount, 1, 1,
-            (uint)actualThreads, 1, 1,
-            0, _workerStream,
-            (IntPtr)launchParams,
-            IntPtr.Zero), "LaunchKernel(PersistentWorker)");
+            CuDriver.Check(CuDriver.LaunchKernel(
+                _fnWorker,
+                (uint)smCount, 1, 1,
+                (uint)actualThreads, 1, 1,
+                0, _workerStream,
+                (IntPtr)launchParams,
+                IntPtr.Zero), "LaunchKernel(PersistentWorker)");
 
-        // Flush WDDM command queue immediately so the persistent worker starts executing on the SM without blocking CPU
-        CuDriver.StreamQuery(_workerStream);
+            // Flush WDDM command queue immediately so the persistent worker starts executing on the SM without blocking CPU
+            CuDriver.StreamQuery(_workerStream);
 
-        // Warmup Nop task to confirm worker kernel is live on the SM before timing
-        _ringBuffer.SubmitAndWait(TaskOpCode.Nop, 0, 0, 0, 0, 0f, timeoutMs: 5000);
-        return _ringBuffer;
+            // Warmup Nop task to confirm worker kernel is live on the SM before timing
+            _ringBuffer.SubmitAndWait(TaskOpCode.Nop, 0, 0, 0, 0, 0f, timeoutMs: 5000);
+            return _ringBuffer;
+        }
+        catch
+        {
+            if (_ringBuffer != null)
+            {
+                _ringBuffer.Dispose();
+            }
+            else
+            {
+                if (_workerStream != IntPtr.Zero) { CuDriver.StreamDestroy(_workerStream); _workerStream = IntPtr.Zero; }
+                if (_devSyncPtr != IntPtr.Zero) { CuDriver.MemFree(_devSyncPtr); _devSyncPtr = IntPtr.Zero; }
+                if (_hostTaskPtr != IntPtr.Zero) { CuDriver.MemFreeHost(_hostTaskPtr); _hostTaskPtr = IntPtr.Zero; _devTaskPtr = IntPtr.Zero; }
+            }
+            throw;
+        }
     }
 
     /// <summary>

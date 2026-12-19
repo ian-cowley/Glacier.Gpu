@@ -20,15 +20,16 @@ public sealed unsafe class PersistentRingBuffer : IDisposable
     private long _sequenceCounter;
     private readonly long[] _slotSequences;
     private const int CacheLineStride = 8; // 8 * sizeof(long) = 64 bytes per slot sequence (avoids false sharing)
-    private bool _isShutdown;
-    private bool _disposed;
+    private int _isShutdown;
+    private int _disposed;
+    private int _disposeEntered;
     private readonly Action? _shutdownAction;
     private readonly Action? _disposeAction;
 
     public IntPtr HostTaskPointer => _hostTaskPtr;
     public IntPtr DeviceTaskPointer => _devTaskPtr;
     public int Capacity => _capacity;
-    public bool IsDisposed => _disposed;
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public PersistentRingBuffer(IntPtr hostTaskPtr, IntPtr devTaskPtr, int capacity = 64, Action? shutdownAction = null, Action? disposeAction = null)
     {
@@ -63,8 +64,14 @@ public sealed unsafe class PersistentRingBuffer : IDisposable
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint Enqueue(TaskOpCode opCode, uint elementCount, ulong bufA, ulong bufB, ulong bufC, float scalar = 0f, int timeoutMs = 5000)
+        => EnqueueCore(opCode, elementCount, bufA, bufB, bufC, scalar, timeoutMs, skipDisposedCheck: false);
+
+    private uint EnqueueCore(TaskOpCode opCode, uint elementCount, ulong bufA, ulong bufB, ulong bufC, float scalar, int timeoutMs, bool skipDisposedCheck)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (!skipDisposedCheck)
+        {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        }
         if (opCode is not (TaskOpCode.Nop or TaskOpCode.VectorAdd or TaskOpCode.VectorFma or TaskOpCode.Shutdown))
         {
             throw new NotSupportedException($"TaskOpCode.{opCode} is not implemented by the persistent GPU worker kernel.");
@@ -167,29 +174,32 @@ public sealed unsafe class PersistentRingBuffer : IDisposable
     /// </summary>
     public void Shutdown()
     {
-        if (_tasks != null && !_isShutdown)
+        if (_tasks != null && Interlocked.Exchange(ref _isShutdown, 1) == 0)
         {
-            _isShutdown = true;
-            try
+            bool enqueued = false;
+            var backoff = new SpinWait();
+            for (int attempt = 0; attempt < 5; attempt++)
             {
-                Enqueue(TaskOpCode.Shutdown, 0, 0, 0, 0, 0f, timeoutMs: 1000);
+                try
+                {
+                    EnqueueCore(TaskOpCode.Shutdown, 0, 0, 0, 0, 0f, timeoutMs: 250, skipDisposedCheck: true);
+                    enqueued = true;
+                    break;
+                }
+                catch (TimeoutException)
+                {
+                    backoff.SpinOnce();
+                }
+                catch (ObjectDisposedException)
+                {
+                    break;
+                }
             }
-            catch
+
+            if (!enqueued)
             {
-                long seq = Interlocked.Increment(ref _sequenceCounter);
-                uint id = (uint)seq;
-                int slot = (int)((seq - 1) & _mask);
-                GpuWorkTask* task = &_tasks[slot];
-
-                task->OpCode = (uint)TaskOpCode.Shutdown;
-                task->Status = 0;
-
-                if (System.Runtime.Intrinsics.X86.Sse.IsSupported)
-                    System.Runtime.Intrinsics.X86.Sse.StoreFence();
-                else
-                    Thread.MemoryBarrier();
-
-                Volatile.Write(ref task->TaskId, id);
+                System.Diagnostics.Trace.TraceWarning(
+                    "[PersistentRingBuffer] Shutdown command could not be enqueued because the ring remained saturated; refusing to overwrite an active slot.");
             }
 
             if (_shutdownAction != null)
@@ -209,10 +219,16 @@ public sealed unsafe class PersistentRingBuffer : IDisposable
 
     public void Dispose()
     {
-        if (!_disposed)
+        if (Interlocked.Exchange(ref _disposeEntered, 1) == 0)
         {
-            Shutdown();
-            _disposed = true;
+            try
+            {
+                Shutdown();
+            }
+            finally
+            {
+                Volatile.Write(ref _disposed, 1);
+            }
             if (_disposeAction != null)
             {
                 _disposeAction();

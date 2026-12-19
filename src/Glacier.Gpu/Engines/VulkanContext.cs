@@ -1782,13 +1782,27 @@ public sealed unsafe class VulkanContext : IDisposable
         };
 
         _fenceInFlight = true;
-        VulkanDriver.Check(VulkanDriver.QueueSubmit(_computeQueue, 1, ref submit, _queueFence), "vkQueueSubmit", operationName);
-        VulkanDriver.Check(
-            VulkanDriver.WaitForFences(_device, 1, ref _queueFence, VulkanDriver.VK_TRUE, ulong.MaxValue),
-            "vkWaitForFences",
-            operationName);
-        VulkanDriver.Check(VulkanDriver.ResetFences(_device, 1, ref _queueFence), "vkResetFences", operationName);
-        _fenceInFlight = false;
+        try
+        {
+            VulkanDriver.Check(VulkanDriver.QueueSubmit(_computeQueue, 1, ref submit, _queueFence), "vkQueueSubmit", operationName);
+        }
+        catch
+        {
+            _fenceInFlight = false;
+            throw;
+        }
+        try
+        {
+            VulkanDriver.Check(
+                VulkanDriver.WaitForFences(_device, 1, ref _queueFence, VulkanDriver.VK_TRUE, ulong.MaxValue),
+                "vkWaitForFences",
+                operationName);
+            VulkanDriver.Check(VulkanDriver.ResetFences(_device, 1, ref _queueFence), "vkResetFences", operationName);
+        }
+        finally
+        {
+            _fenceInFlight = false;
+        }
     }
 
     public void Synchronize()

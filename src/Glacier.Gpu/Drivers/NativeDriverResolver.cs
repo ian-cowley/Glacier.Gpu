@@ -29,11 +29,12 @@ public static class NativeDriverResolver
 
     internal static bool TryLoadHipLibrary(out IntPtr handle)
     {
-        if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+        if (OperatingSystem.IsWindows())
         {
-            if (NativeLibrary.TryLoad("amdhip64_7.dll", out handle) ||
-                NativeLibrary.TryLoad("amdhip64_6.dll", out handle) ||
-                NativeLibrary.TryLoad("amdhip64.dll", out handle))
+            var asm = typeof(NativeDriverResolver).Assembly;
+            if (NativeLibrary.TryLoad("amdhip64_7.dll", asm, DllImportSearchPath.System32, out handle) ||
+                NativeLibrary.TryLoad("amdhip64_6.dll", asm, DllImportSearchPath.System32, out handle) ||
+                NativeLibrary.TryLoad("amdhip64.dll", asm, DllImportSearchPath.System32, out handle))
             {
                 return handle != IntPtr.Zero;
             }
@@ -60,10 +61,9 @@ public static class NativeDriverResolver
     {
         if (libraryName == "nvcuda.dll")
         {
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            if (OperatingSystem.IsWindows())
             {
-                if (NativeLibrary.TryLoad("nvcuda.dll", assembly, searchPath ?? DllImportSearchPath.System32, out IntPtr handle) ||
-                    (searchPath is null && NativeLibrary.TryLoad("nvcuda.dll", assembly, null, out handle)))
+                if (NativeLibrary.TryLoad("nvcuda.dll", assembly, DllImportSearchPath.System32, out IntPtr handle))
                     return handle;
             }
             else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
@@ -75,11 +75,11 @@ public static class NativeDriverResolver
         }
         else if (libraryName == "amdhip64.dll")
         {
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            if (OperatingSystem.IsWindows())
             {
-                if (NativeLibrary.TryLoad("amdhip64_7.dll", assembly, searchPath, out IntPtr handle) ||
-                    NativeLibrary.TryLoad("amdhip64_6.dll", assembly, searchPath, out handle) ||
-                    NativeLibrary.TryLoad("amdhip64.dll", assembly, searchPath, out handle))
+                if (NativeLibrary.TryLoad("amdhip64_7.dll", assembly, DllImportSearchPath.System32, out IntPtr handle) ||
+                    NativeLibrary.TryLoad("amdhip64_6.dll", assembly, DllImportSearchPath.System32, out handle) ||
+                    NativeLibrary.TryLoad("amdhip64.dll", assembly, DllImportSearchPath.System32, out handle))
                     return handle;
             }
             else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
@@ -96,10 +96,9 @@ public static class NativeDriverResolver
         }
         else if (libraryName == "vulkan-1.dll")
         {
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
+            if (OperatingSystem.IsWindows())
             {
-                if (NativeLibrary.TryLoad("vulkan-1.dll", assembly, searchPath ?? DllImportSearchPath.System32, out IntPtr handle) ||
-                    (searchPath is null && NativeLibrary.TryLoad("vulkan-1.dll", assembly, null, out handle)))
+                if (NativeLibrary.TryLoad("vulkan-1.dll", assembly, DllImportSearchPath.System32, out IntPtr handle))
                     return handle;
             }
             else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))

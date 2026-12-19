@@ -2,13 +2,14 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Glacier.Gpu.Compilation;
 
 /// <summary>
 /// Compiles PTX assembly into hardware SASS binaries (.cubin) using ptxas or driver JIT.
 /// </summary>
-public static class KernelCompiler
+public static partial class KernelCompiler
 {
     private static readonly string[] PossiblePtxasPaths =
     {
@@ -21,20 +22,53 @@ public static class KernelCompiler
         @"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.6\bin\ptxas.exe",
         @"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.0\bin\ptxas.exe",
         "/usr/local/cuda/bin/ptxas",
-        "/usr/bin/ptxas",
-        "ptxas.exe"
+        "/usr/bin/ptxas"
     };
+
+    [GeneratedRegex("^sm_[0-9]+[a-z]?$", RegexOptions.CultureInvariant)]
+    private static partial Regex ValidTargetArchRegex();
 
     private static readonly Lazy<string?> CachedPtxasPath = new(LocatePtxasUncached);
 
     public static string? LocatePtxas() => CachedPtxasPath.Value;
 
+    public static bool IsValidTargetArch(string? targetArch) =>
+        !string.IsNullOrEmpty(targetArch) && ValidTargetArchRegex().IsMatch(targetArch);
+
     private static string? LocatePtxasUncached()
     {
+        string? cudaPath = Environment.GetEnvironmentVariable("CUDA_PATH");
+        if (!string.IsNullOrWhiteSpace(cudaPath) && Path.IsPathFullyQualified(cudaPath))
+        {
+            string exe = OperatingSystem.IsWindows() ? "ptxas.exe" : "ptxas";
+            string candidate = Path.Combine(cudaPath, "bin", exe);
+            if (File.Exists(candidate)) return candidate;
+        }
+
         foreach (var path in PossiblePtxasPaths)
         {
-            if (File.Exists(path)) return path;
+            if (Path.IsPathFullyQualified(path) && File.Exists(path)) return path;
         }
+
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrEmpty(pathEnv))
+        {
+            string exe = OperatingSystem.IsWindows() ? "ptxas.exe" : "ptxas";
+            foreach (string rawDir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!Path.IsPathFullyQualified(rawDir)) continue;
+                try
+                {
+                    string candidate = Path.Combine(rawDir, exe);
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch (ArgumentException)
+                {
+                    // Skip malformed PATH entries
+                }
+            }
+        }
+
         return null;
     }
 
@@ -45,11 +79,17 @@ public static class KernelCompiler
     public static string NormalizePtxDirectives(string ptxCode, string targetArch)
     {
         ArgumentNullException.ThrowIfNull(ptxCode);
-        if (string.IsNullOrWhiteSpace(targetArch) || !targetArch.StartsWith("sm_", StringComparison.Ordinal))
+        if (!IsValidTargetArch(targetArch))
             return ptxCode;
 
+        ReadOnlySpan<char> numSpan = targetArch.AsSpan(3);
+        if (numSpan.Length > 0 && char.IsAsciiLetterLower(numSpan[^1]))
+        {
+            numSpan = numSpan[..^1];
+        }
+
         string requiredPtxVersion = "7.5";
-        if (int.TryParse(targetArch.AsSpan(3), out int smNum))
+        if (int.TryParse(numSpan, out int smNum))
         {
             if (smNum >= 100)
                 requiredPtxVersion = "8.7";
@@ -72,6 +112,9 @@ public static class KernelCompiler
     public static byte[] CompileOrPreparePtx(string ptxCode, string targetArch = "sm_89")
     {
         ArgumentNullException.ThrowIfNull(ptxCode);
+        if (!IsValidTargetArch(targetArch))
+            throw new ArgumentException($"Invalid CUDA target architecture '{targetArch}'. Expected format '^sm_[0-9]+[a-z]?$'.", nameof(targetArch));
+
         ptxCode = NormalizePtxDirectives(ptxCode, targetArch);
 
         string? ptxas = LocatePtxas();
@@ -93,12 +136,15 @@ public static class KernelCompiler
             var psi = new ProcessStartInfo
             {
                 FileName = ptxas,
-                Arguments = $"--gpu-name={targetArch} -o \"{cubinFile}\" \"{ptxFile}\"",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
+            psi.ArgumentList.Add($"--gpu-name={targetArch}");
+            psi.ArgumentList.Add("-o");
+            psi.ArgumentList.Add(cubinFile);
+            psi.ArgumentList.Add(ptxFile);
 
             using var proc = Process.Start(psi);
             if (proc != null)
@@ -109,18 +155,26 @@ public static class KernelCompiler
                 if (proc.WaitForExit(10_000))
                 {
                     _ = stdOutTask.GetAwaiter().GetResult();
-                    _ = stdErrTask.GetAwaiter().GetResult();
+                    string stdErr = stdErrTask.GetAwaiter().GetResult();
                     if (proc.ExitCode == 0 && File.Exists(cubinFile))
                     {
                         return File.ReadAllBytes(cubinFile);
                     }
+                    if (!string.IsNullOrWhiteSpace(stdErr))
+                    {
+                        System.Diagnostics.Trace.TraceWarning($"[KernelCompiler] ptxas exited with {proc.ExitCode}: {stdErr.Trim()}");
+                    }
                 }
                 else
                 {
-                    try { proc.Kill(entireProcessTree: true); }
+                    try
+                    {
+                        proc.Kill(entireProcessTree: true);
+                        proc.WaitForExit(2_000);
+                    }
                     catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
                     {
-                        System.Diagnostics.Trace.TraceWarning($"[KernelCompiler] Failed to terminate ptxas process: {ex.Message}");
+                        System.Diagnostics.Trace.TraceWarning($"[KernelCompiler] Failed to stop ptxas process: {ex.Message}");
                     }
                 }
             }
@@ -146,15 +200,27 @@ public static class KernelCompiler
 
     private static string ReplaceHeaderDirective(string ptxCode, string directivePrefix, string newValue)
     {
-        int idx = ptxCode.IndexOf(directivePrefix, StringComparison.Ordinal);
-        if (idx < 0) return ptxCode;
-
-        int lineEnd = ptxCode.IndexOfAny(['\r', '\n'], idx);
-        if (lineEnd < 0)
+        int searchStart = 0;
+        while (searchStart < ptxCode.Length)
         {
-            return string.Concat(ptxCode.AsSpan(0, idx), directivePrefix, newValue);
+            int idx = ptxCode.IndexOf(directivePrefix, searchStart, StringComparison.Ordinal);
+            if (idx < 0) return ptxCode;
+
+            bool atLineStart = idx == 0 || ptxCode[idx - 1] == '\n' || ptxCode[idx - 1] == '\r';
+            if (atLineStart)
+            {
+                int lineEnd = ptxCode.IndexOfAny(['\r', '\n'], idx);
+                if (lineEnd < 0)
+                {
+                    return string.Concat(ptxCode.AsSpan(0, idx), directivePrefix, newValue);
+                }
+
+                return string.Concat(ptxCode.AsSpan(0, idx), directivePrefix, newValue, ptxCode.AsSpan(lineEnd));
+            }
+
+            searchStart = idx + directivePrefix.Length;
         }
 
-        return string.Concat(ptxCode.AsSpan(0, idx), directivePrefix, newValue, ptxCode.AsSpan(lineEnd));
+        return ptxCode;
     }
 }

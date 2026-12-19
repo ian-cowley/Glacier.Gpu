@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Threading;
 
 namespace Glacier.Gpu.Common;
 
@@ -14,20 +15,22 @@ public sealed unsafe class UnifiedMemoryBlock<T> : IDisposable where T : unmanag
     private readonly nuint _sizeInBytes;
     private readonly int _elementCount;
     private readonly Action<IntPtr>? _freeAction;
-    private bool _disposed;
+    private int _disposed;
 
     public IntPtr HostPointer => _hostPtr;
     public IntPtr DevicePointer => _devPtr;
     public nuint SizeInBytes => _sizeInBytes;
     public int Length => _elementCount;
-    public bool IsDisposed => _disposed;
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public Span<T> Span
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_elementCount > 0 && _hostPtr == IntPtr.Zero)
+                throw new InvalidOperationException("UnifiedMemoryBlock host pointer is null.");
             return new Span<T>((void*)_hostPtr, _elementCount);
         }
     }
@@ -37,40 +40,45 @@ public sealed unsafe class UnifiedMemoryBlock<T> : IDisposable where T : unmanag
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         get
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_elementCount > 0 && _hostPtr == IntPtr.Zero)
+                throw new InvalidOperationException("UnifiedMemoryBlock host pointer is null.");
             return new ReadOnlySpan<T>((void*)_hostPtr, _elementCount);
         }
     }
 
     public UnifiedMemoryBlock(IntPtr hostPtr, IntPtr devPtr, int elementCount, Action<IntPtr>? freeAction = null)
     {
+        ArgumentOutOfRangeException.ThrowIfNegative(elementCount);
+        _sizeInBytes = checked((nuint)((ulong)elementCount * (ulong)sizeof(T)));
         _hostPtr = hostPtr;
         _devPtr = devPtr;
         _elementCount = elementCount;
-        _sizeInBytes = (nuint)(elementCount * sizeof(T));
         _freeAction = freeAction;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ref T ItemRef(int index)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         if ((uint)index >= (uint)_elementCount)
             throw new ArgumentOutOfRangeException(nameof(index));
+        if (_hostPtr == IntPtr.Zero)
+            throw new InvalidOperationException("UnifiedMemoryBlock host pointer is null.");
 
         return ref ((T*)_hostPtr)[index];
     }
 
     public void Dispose()
     {
-        if (!_disposed)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            _disposed = true;
-            if (_hostPtr != IntPtr.Zero && _freeAction != null)
+            IntPtr hostPtr = _hostPtr;
+            _hostPtr = IntPtr.Zero;
+            _devPtr = IntPtr.Zero;
+            if (hostPtr != IntPtr.Zero && _freeAction != null)
             {
-                _freeAction(_hostPtr);
-                _hostPtr = IntPtr.Zero;
-                _devPtr = IntPtr.Zero;
+                _freeAction(hostPtr);
             }
         }
     }
