@@ -2,6 +2,14 @@
 
 All notable changes to `Glacier.Gpu` are documented here.
 
+## v2.1.0 (2026-12-21)
+
+- **Apple Silicon M6 Metal 4 Verification & AAPCS64 ABI Fixes:** Changed `objc_msgSend` `NSError**` helpers in `MetalDriver.cs` from `out IntPtr` to `ref IntPtr` (`MsgSend_IntPtr_IntPtr_RefIntPtr`, `MsgSend_IntPtr_IntPtr_IntPtr_RefIntPtr`) for AAPCS64 compliance, added `MTLGPUFamily.Apple11` detection (`12` GPU cores for base Apple M6), updated `IMetalRuntime.cs` and `MetalComputeEngine.cs`, and expanded `MetalBackendTests.cs`.
+- **Naming Alignment:** Updated `Glacier.Strix` comments/references in `VulkanCommandBatch.cs` and `VulkanMegaArena.cs` to `Glacier.Engine`.
+- **Verified Apple M6 Benchmarks** (`MTLGPUFamilyApple11`, `macOS 27.3.0`, `.NET 10.0.16`, Release, `DOTNET_GCHeapHardLimit=0x200000000`):
+  - `dispatch_latency_vector_add` (`N=4096`, 500 back-to-back commit+wait dispatches): `90.62 us/dispatch` (median `45.3095 ms`).
+  - `vector_add_fp32_uma` (`64 MiB/vec`, `192 MiB` total, zero-copy `MTLStorageModeShared`): `127.85 GB/s` (median `1.5747 ms`).
+
 ## v2.0.0
 
 - **Unified `GpuBuffer<T>` Across All Backends:** Added `GpuBackendKind` (`Cuda`, `Hip`, `Vulkan`, `D3D12`, `Metal`, `HostMapped`) and `DeviceOrdinal` to `GpuBuffer<T>`, eliminating `NotSupportedException` for AMD HIP, Vulkan, and Direct3D 12 `CopyFromHost`, `CopyToHost`, and `CopyFromDevice` transfers while maintaining 100% `v1.5.0` API compatibility (`AllocateD3D12(ID3D12Device, ...)` retains `GpuDeviceType.DirectMlGeneric` with `BackendKind == GpuBackendKind.D3D12`).
