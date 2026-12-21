@@ -66,7 +66,7 @@ public readonly unsafe struct VulkanBufferSlice
 }
 
 /// <summary>
-/// 2 MiB-aligned Vulkan slab sub-allocator ported from Glacier.Strix <c>VkMegaArena</c>.
+/// 2 MiB-aligned Vulkan slab sub-allocator ported from Glacier.Engine <c>VkMegaArena</c>.
 /// Eliminates per-buffer <c>vkCreateBuffer</c> / <c>vkAllocateMemory</c> / <c>vkMapMemory</c> / <c>vkDestroyBuffer</c>
 /// driver calls and prevents GTT/VRAM page-table fragmentation on RDNA 3.5 UMA and discrete GPUs.
 /// </summary>
