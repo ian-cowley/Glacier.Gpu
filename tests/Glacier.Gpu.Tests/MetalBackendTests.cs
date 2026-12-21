@@ -1,15 +1,22 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Glacier.Compute;
+using Glacier.Compute.Assembler;
+using Glacier.Compute.Assembler.Metal;
+using Glacier.Compute.Compiler;
+using Glacier.Compute.Ir;
 using Glacier.Gpu.Common;
 using Glacier.Gpu.Drivers;
 using Glacier.Gpu.Engines;
 using Glacier.Gpu.Factory;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Glacier.Gpu.Tests;
 
-public unsafe class MetalBackendTests
+public unsafe class MetalBackendTests(ITestOutputHelper output)
 {
     [Fact]
     public void MetalDriver_PlatformGuards_ReturnSafeDefaultsOnNonAppleHosts()
@@ -31,7 +38,8 @@ public unsafe class MetalBackendTests
     [InlineData("Apple M3 Max", MTLGPUFamily.Apple9, "Apple M3", 40, true, true)]
     [InlineData("Apple M4 Ultra", MTLGPUFamily.Apple9, "Apple M4", 80, true, true)]
     [InlineData("Apple M5 Pro", MTLGPUFamily.Apple10, "Apple M5", 20, true, true)]
-    [InlineData("Apple M6 Max", MTLGPUFamily.Apple10, "Apple M6", 40, true, true)]
+    [InlineData("Apple M6", MTLGPUFamily.Apple11, "Apple M6", 12, true, true)]
+    [InlineData("Apple M6 Max", MTLGPUFamily.Apple11, "Apple M6", 40, true, true)]
     [InlineData("Apple A18 Pro", MTLGPUFamily.Apple9, "Apple A18", 6, true, true)]
     public void MetalDriver_ResolveAppleGpuFamily_DetectsM1ThroughM6AndA18(
         string deviceName,
@@ -149,6 +157,634 @@ public unsafe class MetalBackendTests
         Assert.Throws<ObjectDisposedException>(() => engine.AllocateSharedBuffer<float>(4));
         Assert.Equal(0, mock.ActiveRetainedHandles);
     }
+
+    // =========================================================================
+    // Live Apple Silicon Hardware & Numerical Parity Tests
+    // =========================================================================
+
+    [Fact]
+    [Trait("Hardware", "Metal")]
+    public void MetalHardware_DeviceDiscovery_AndFactorySelection_WorkOnAppleSilicon()
+    {
+        if (!MetalDriver.IsAvailable()) return;
+
+        Assert.True(GpuEngineFactory.HasMetal);
+        Assert.True(MetalDriver.GetDeviceCount() >= 1);
+
+        if (OperatingSystem.IsMacOS())
+        {
+            Assert.False(CuDriver.IsAvailable());
+            Assert.False(HipDriver.IsAvailable());
+        }
+
+        using IGpuEngine optimal = GpuEngineFactory.CreateOptimalEngine();
+        var metal = Assert.IsType<MetalComputeEngine>(optimal);
+        Assert.True(metal.IsInitialized);
+        Assert.Equal(GpuDeviceType.AppleSiliconMetal, metal.DeviceInfo.DeviceType);
+        Assert.True(metal.DeviceInfo.IsUnifiedMemory);
+        Assert.True(metal.DeviceInfo.TotalMemoryBytes > 0);
+        Assert.True(MetalDriver.NativeRuntime.SupportsFamily(metal.DeviceHandle, MTLGPUFamily.Metal3));
+
+        bool supportsMetal4 = MetalDriver.NativeRuntime.SupportsFamily(metal.DeviceHandle, MTLGPUFamily.Metal4);
+        bool supportsApple11 = MetalDriver.NativeRuntime.SupportsFamily(metal.DeviceHandle, MTLGPUFamily.Apple11);
+        output.WriteLine(
+            $"Device={metal.DeviceInfo.DeviceName}, Arch={metal.DeviceInfo.Architecture}, " +
+            $"Cores={metal.DeviceInfo.ComputeUnitsOrSms}, MaxWorkingSet={metal.DeviceInfo.TotalMemoryBytes / (1024.0 * 1024 * 1024):F2} GiB, " +
+            $"Apple11={supportsApple11}, Metal4={supportsMetal4}");
+    }
+
+    [Fact]
+    [Trait("Hardware", "Metal")]
+    public void MetalHardware_SharedUmaBuffers_RoundtripAndSliceCopy()
+    {
+        if (!MetalDriver.IsAvailable()) return;
+
+        using var engine = new MetalComputeEngine();
+        engine.Initialize();
+
+        const int n = 1024;
+        float[] src = new float[n];
+        for (int i = 0; i < n; i++) src[i] = i * 0.25f - 10.0f;
+
+        using var bufA = engine.AllocateSharedBuffer<float>(n);
+        using var bufB = engine.AllocateSharedBuffer<float>(n);
+        bufA.CopyFromHost(src);
+
+        float[] patch = [111.5f, 222.5f, 333.5f, 444.5f];
+        bufA.CopyFromHost(patch, dstElementOffset: 100);
+        bufB.CopyFromDevice(bufA, srcElementOffset: 100, dstElementOffset: 200, elementCount: 4);
+
+        float[] readBack = new float[4];
+        bufB.CopyToHost(readBack, srcElementOffset: 200);
+        Assert.Equal(patch, readBack);
+
+        float[] full = new float[n];
+        bufA.CopyToHost(full);
+        Assert.Equal(src[0], full[0]);
+        Assert.Equal(src[99], full[99]);
+        Assert.Equal(patch[0], full[100]);
+        Assert.Equal(patch[3], full[103]);
+        Assert.Equal(src[104], full[104]);
+
+        using var uma = engine.AllocateUnifiedMemory<float>(64);
+        for (int i = 0; i < 64; i++) uma.Span[i] = i * 1.5f;
+        for (int i = 0; i < 64; i++) Assert.Equal(i * 1.5f, uma.ReadOnlySpan[i]);
+    }
+
+    [Fact]
+    [Trait("Hardware", "Metal")]
+    public void MetalHardware_BuiltInKernels_MatchCpuReference()
+    {
+        if (!MetalDriver.IsAvailable()) return;
+
+        using var engine = new MetalComputeEngine();
+        engine.Initialize();
+        var rng = new Random(2026);
+
+        // 1. VectorAdd (N = 65,536)
+        const int vecN = 65_536;
+        float[] aVec = RandomArray(rng, vecN);
+        float[] bVec = RandomArray(rng, vecN);
+        float[] refVec = new float[vecN];
+        for (int i = 0; i < vecN; i++) refVec[i] = aVec[i] + bVec[i];
+
+        using (var dA = engine.AllocateSharedBuffer<float>(aVec))
+        using (var dB = engine.AllocateSharedBuffer<float>(bVec))
+        using (var dC = engine.AllocateSharedBuffer<float>(vecN))
+        {
+            var sw = Stopwatch.StartNew();
+            engine.DispatchVectorAdd(dA, dB, dC, vecN);
+            sw.Stop();
+            float[] gpuVec = new float[vecN];
+            dC.CopyToHost(gpuVec);
+            AssertParity("vector_add", refVec, gpuVec, maxRelTol: 1e-4f, minCosSim: 0.9999, sw.Elapsed.TotalMilliseconds);
+        }
+
+        // 2. GEMM (M=64, N=96, K=80) — beta=0 and beta=0.5
+        const int m = 64, n = 96, k = 80;
+        float[] gA = RandomArray(rng, m * k);
+        float[] gB = RandomArray(rng, k * n);
+        float[] gCInit = RandomArray(rng, m * n);
+        float[] refGemm0 = CpuGemm(gA, gB, gCInit, m, n, k, alpha: 1.25f, beta: 0.0f);
+        float[] refGemmBeta = CpuGemm(gA, gB, gCInit, m, n, k, alpha: 1.25f, beta: 0.5f);
+
+        using (var dA = engine.AllocateSharedBuffer<float>(gA))
+        using (var dB = engine.AllocateSharedBuffer<float>(gB))
+        using (var dC = engine.AllocateSharedBuffer<float>(gCInit))
+        {
+            var sw = Stopwatch.StartNew();
+            engine.DispatchGemm(dA, dB, dC, m, n, k, alpha: 1.25f, beta: 0.0f);
+            sw.Stop();
+            float[] out0 = new float[m * n];
+            dC.CopyToHost(out0);
+            AssertParity("gemm_f32(beta=0)", refGemm0, out0, maxRelTol: 1e-4f, minCosSim: 0.9999, sw.Elapsed.TotalMilliseconds);
+
+            dC.CopyFromHost(gCInit);
+            sw.Restart();
+            engine.DispatchGemm(dA, dB, dC, m, n, k, alpha: 1.25f, beta: 0.5f);
+            sw.Stop();
+            float[] outBeta = new float[m * n];
+            dC.CopyToHost(outBeta);
+            AssertParity("gemm_f32(beta=0.5)", refGemmBeta, outBeta, maxRelTol: 1e-4f, minCosSim: 0.9999, sw.Elapsed.TotalMilliseconds);
+        }
+
+        // 3. Softmax (32 x 512)
+        const int rows = 32, cols = 512;
+        float[] smIn = RandomArray(rng, rows * cols, scale: 3.0f);
+        float[] refSm = new float[rows * cols];
+        for (int r = 0; r < rows; r++)
+        {
+            int b = r * cols;
+            float max = float.NegativeInfinity;
+            for (int c = 0; c < cols; c++) max = MathF.Max(max, smIn[b + c]);
+            float sum = 0f;
+            for (int c = 0; c < cols; c++)
+            {
+                float e = MathF.Exp(smIn[b + c] - max);
+                refSm[b + c] = e;
+                sum += e;
+            }
+            for (int c = 0; c < cols; c++) refSm[b + c] /= sum;
+        }
+
+        using (var dIn = engine.AllocateSharedBuffer<float>(smIn))
+        using (var dOut = engine.AllocateSharedBuffer<float>(rows * cols))
+        {
+            var sw = Stopwatch.StartNew();
+            engine.DispatchSoftmax(dIn, dOut, rows, cols);
+            sw.Stop();
+            float[] gpuSm = new float[rows * cols];
+            dOut.CopyToHost(gpuSm);
+            AssertParity("softmax_f32", refSm, gpuSm, maxRelTol: 1e-4f, minCosSim: 0.9999, sw.Elapsed.TotalMilliseconds);
+        }
+
+        // 4. LayerNorm (32 x 512, eps=1e-5f)
+        float[] gamma = RandomArray(rng, cols, scale: 1.5f);
+        float[] beta = RandomArray(rng, cols, scale: 0.5f);
+        float[] refLn = new float[rows * cols];
+        const float eps = 1e-5f;
+        for (int r = 0; r < rows; r++)
+        {
+            int b = r * cols;
+            float mean = 0f;
+            for (int c = 0; c < cols; c++) mean += smIn[b + c];
+            mean /= cols;
+            float var = 0f;
+            for (int c = 0; c < cols; c++)
+            {
+                float d = smIn[b + c] - mean;
+                var += d * d;
+            }
+            float invStd = 1f / MathF.Sqrt(var / cols + eps);
+            for (int c = 0; c < cols; c++)
+                refLn[b + c] = ((smIn[b + c] - mean) * invStd) * gamma[c] + beta[c];
+        }
+
+        using (var dIn = engine.AllocateSharedBuffer<float>(smIn))
+        using (var dG = engine.AllocateSharedBuffer<float>(gamma))
+        using (var dB = engine.AllocateSharedBuffer<float>(beta))
+        using (var dOut = engine.AllocateSharedBuffer<float>(rows * cols))
+        {
+            var sw = Stopwatch.StartNew();
+            engine.DispatchLayerNorm(dIn, dG, dB, dOut, rows, cols, eps);
+            sw.Stop();
+            float[] gpuLn = new float[rows * cols];
+            dOut.CopyToHost(gpuLn);
+            AssertParity("layernorm_f32", refLn, gpuLn, maxRelTol: 1e-4f, minCosSim: 0.9999, sw.Elapsed.TotalMilliseconds);
+        }
+    }
+
+    [Fact]
+    [Trait("Hardware", "Metal")]
+    public void MetalHardware_GlacierCompute_MslEmitterAndGraphCompiler_ExecuteWithParity()
+    {
+        if (!MetalDriver.IsAvailable()) return;
+
+        using var engine = new MetalComputeEngine();
+        engine.Initialize();
+        var rng = new Random(1337);
+
+        // 1. MslEmitter.Emit(Instruction[]) — arithmetic, FMA, Tanh, shared mem, barrier, shuffle, atomic_add
+        const int instN = 64;
+        var instructions = new Instruction[]
+        {
+            new((int)ComputeOpcode.GlobalId, 0, 0, 0),
+            new((int)ComputeOpcode.LocalId, 0, 0, 1),
+            new((int)ComputeOpcode.LoadGlobal, 0, 0, 2),
+            new((int)ComputeOpcode.LoadGlobal, 1, 0, 3),
+            new((int)ComputeOpcode.LoadConstant, BitConverter.SingleToInt32Bits(0.5f), 0, 4),
+            new((int)ComputeOpcode.Fma, 2, 3, 4),
+            new((int)ComputeOpcode.Tanh, 4, 0, 5),
+            new((int)ComputeOpcode.StoreShared, 5, 1, 0),
+            new((int)ComputeOpcode.BarrierSync, 0, 0, 0),
+            new((int)ComputeOpcode.LoadShared, 0, 1, 6),
+            new((int)ComputeOpcode.ShflSyncBfly, 6, 16, 7),
+            new((int)ComputeOpcode.AtomicAdd, 7, 0, 8),
+            new((int)ComputeOpcode.StoreGlobal, 8, 0, 0),
+            new((int)ComputeOpcode.Return, 0, 0, 0)
+        };
+        string instMsl = MslEmitter.Emit(instructions, "glacier_inst_kernel", threadsPerThreadgroupX: 64);
+        var instPipeline = engine.CompilePipeline(instMsl, "glacier_inst_kernel");
+        output.WriteLine($"glacier_inst_kernel: simdWidth={instPipeline.ThreadExecutionWidth}, maxThreads={instPipeline.MaxTotalThreadsPerThreadgroup}");
+        Assert.Equal((nuint)32, instPipeline.ThreadExecutionWidth);
+
+        float[] inA = RandomArray(rng, instN);
+        float[] inB = RandomArray(rng, instN);
+        float[] refInst = new float[instN];
+        for (int i = 0; i < instN; i++)
+        {
+            int partner = i ^ 16;
+            refInst[i] = MathF.Tanh(MathF.FusedMultiplyAdd(inA[partner], inB[partner], 0.5f));
+        }
+        var arithInsts = new Instruction[]
+        {
+            new((int)ComputeOpcode.GlobalId, 0, 0, 0),
+            new((int)ComputeOpcode.LocalId, 0, 0, 1),
+            new((int)ComputeOpcode.LoadGlobal, 0, 0, 2),
+            new((int)ComputeOpcode.LoadGlobal, 1, 0, 3),
+            new((int)ComputeOpcode.LoadConstant, BitConverter.SingleToInt32Bits(0.5f), 0, 4),
+            new((int)ComputeOpcode.Fma, 2, 3, 4),
+            new((int)ComputeOpcode.Tanh, 4, 0, 5),
+            new((int)ComputeOpcode.StoreShared, 5, 1, 0),
+            new((int)ComputeOpcode.BarrierSync, 0, 0, 0),
+            new((int)ComputeOpcode.LoadShared, 0, 1, 6),
+            new((int)ComputeOpcode.ShflSyncBfly, 6, 16, 7),
+            new((int)ComputeOpcode.StoreGlobal, 7, 0, 0),
+            new((int)ComputeOpcode.Return, 0, 0, 0)
+        };
+        string arithMsl = MslEmitter.Emit(arithInsts, "glacier_arith_shfl_kernel", threadsPerThreadgroupX: 64);
+        var arithPipeline = engine.CompilePipeline(arithMsl, "glacier_arith_shfl_kernel");
+        using (var dA = engine.AllocateSharedBuffer<float>(inA))
+        using (var dB = engine.AllocateSharedBuffer<float>(inB))
+        using (var dOut = engine.AllocateSharedBuffer<float>(instN))
+        {
+            uint countVal = instN;
+            ReadOnlySpan<byte> nBytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref countVal, 1));
+            Span<MetalBufferBinding> bindings =
+            [
+                new(MetalComputeEngine.GetBufferHandle(dA), 0, 0),
+                new(MetalComputeEngine.GetBufferHandle(dB), 0, 1),
+                new(MetalComputeEngine.GetBufferHandle(dOut), 0, 2)
+            ];
+            engine.DispatchCompute(arithPipeline, MTLSize.Create1D(1), MTLSize.Create1D(64), bindings, nBytes, inlineConstantIndex: 3);
+            float[] gpuInst = new float[instN];
+            dOut.CopyToHost(gpuInst);
+            AssertParity("msl_emit_arith_shfl", refInst, gpuInst, maxRelTol: 1e-4f, minCosSim: 0.9999);
+        }
+
+        // Also dispatch the atomic_float kernel to prove Metal 4 compiles & runs it cleanly
+        using (var dA = engine.AllocateSharedBuffer<float>(inA))
+        using (var dB = engine.AllocateSharedBuffer<float>(inB))
+        using (var dOut = engine.AllocateSharedBuffer<float>(instN))
+        {
+            uint countVal = instN;
+            ReadOnlySpan<byte> nBytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref countVal, 1));
+            Span<MetalBufferBinding> bindings =
+            [
+                new(MetalComputeEngine.GetBufferHandle(dA), 0, 0),
+                new(MetalComputeEngine.GetBufferHandle(dB), 0, 1),
+                new(MetalComputeEngine.GetBufferHandle(dOut), 0, 2)
+            ];
+            engine.DispatchCompute(instPipeline, MTLSize.Create1D(1), MTLSize.Create1D(64), bindings, nBytes, inlineConstantIndex: 3);
+        }
+
+        // 2. MslEmitter.EmitFusedGemmEpilogue (simdgroup_matrix<float, 8, 8> and <half, 8, 8>)
+        const int gm = 64, gn = 64, gk = 48;
+        float[] gA = RandomArray(rng, gm * gk, scale: 0.5f);
+        float[] gB = RandomArray(rng, gk * gn, scale: 0.5f);
+        float[] gBias = RandomArray(rng, gn, scale: 0.25f);
+
+        foreach (var epilogue in new[] { FusedEpilogueKind.None, FusedEpilogueKind.Relu, FusedEpilogueKind.Gelu, FusedEpilogueKind.Silu })
+        {
+            foreach (bool hasBias in new[] { false, true })
+            {
+                string kName = $"gemm_f32_{epilogue}_{(hasBias ? "b" : "nb")}";
+                string msl = MslEmitter.EmitFusedGemmEpilogue(kName, epilogue, hasBias: hasBias, dataType: IrDataType.Float32);
+                var pso = engine.CompilePipeline(msl, kName);
+
+                float[] expected = CpuGemmEpilogue(gA, gB, hasBias ? gBias : null, gm, gn, gk, epilogue);
+                using var dA = engine.AllocateSharedBuffer<float>(gA);
+                using var dB = engine.AllocateSharedBuffer<float>(gB);
+                using var dBias = engine.AllocateSharedBuffer<float>(gBias);
+                using var dC = engine.AllocateSharedBuffer<float>(gm * gn);
+
+                var p = new GemmEpilogueParams(gm, gn, gk, BiasStride: 1);
+                ReadOnlySpan<byte> pBytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref p, 1));
+                MetalBufferBinding[] bindings = hasBias
+                    ? [new(MetalComputeEngine.GetBufferHandle(dA), 0, 0), new(MetalComputeEngine.GetBufferHandle(dB), 0, 1), new(MetalComputeEngine.GetBufferHandle(dBias), 0, 2), new(MetalComputeEngine.GetBufferHandle(dC), 0, 3)]
+                    : [new(MetalComputeEngine.GetBufferHandle(dA), 0, 0), new(MetalComputeEngine.GetBufferHandle(dB), 0, 1), new(MetalComputeEngine.GetBufferHandle(dC), 0, 2)];
+
+                engine.DispatchCompute(
+                    pso,
+                    MTLSize.Create2D((gn + 31) / 32, (gm + 31) / 32),
+                    MTLSize.Create1D(128),
+                    bindings,
+                    pBytes,
+                    inlineConstantIndex: hasBias ? 4u : 3u);
+
+                float[] actual = new float[gm * gn];
+                dC.CopyToHost(actual);
+                AssertParity(kName, expected, actual, maxRelTol: 1e-4f, minCosSim: 0.9999);
+            }
+        }
+
+        // FP16 simdgroup_matrix<half, 8, 8> with Silu + bias
+        {
+            const string kName = "gemm_f16_silu_b";
+            string msl = MslEmitter.EmitFusedGemmEpilogue(kName, FusedEpilogueKind.Silu, hasBias: true, dataType: IrDataType.Float16);
+            var pso = engine.CompilePipeline(msl, kName);
+
+            Half[] hA = ToHalfArray(gA);
+            Half[] hB = ToHalfArray(gB);
+            Half[] hBias = ToHalfArray(gBias);
+            float[] expected = CpuGemmEpilogue(gA, gB, gBias, gm, gn, gk, FusedEpilogueKind.Silu);
+
+            using var dA = engine.AllocateSharedBuffer<Half>(hA);
+            using var dB = engine.AllocateSharedBuffer<Half>(hB);
+            using var dBias = engine.AllocateSharedBuffer<Half>(hBias);
+            using var dC = engine.AllocateSharedBuffer<Half>(gm * gn);
+
+            var p = new GemmEpilogueParams(gm, gn, gk, BiasStride: 1);
+            ReadOnlySpan<byte> pBytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref p, 1));
+            Span<MetalBufferBinding> bindings =
+            [
+                new(MetalComputeEngine.GetBufferHandle(dA), 0, 0),
+                new(MetalComputeEngine.GetBufferHandle(dB), 0, 1),
+                new(MetalComputeEngine.GetBufferHandle(dBias), 0, 2),
+                new(MetalComputeEngine.GetBufferHandle(dC), 0, 3)
+            ];
+
+            engine.DispatchCompute(
+                pso,
+                MTLSize.Create2D((gn + 31) / 32, (gm + 31) / 32),
+                MTLSize.Create1D(128),
+                bindings,
+                pBytes,
+                inlineConstantIndex: 4u);
+
+            Half[] actualHalf = new Half[gm * gn];
+            dC.CopyToHost(actualHalf);
+            float[] actual = new float[actualHalf.Length];
+            for (int i = 0; i < actualHalf.Length; i++) actual[i] = (float)actualHalf[i];
+            AssertParity(kName, expected, actual, maxRelTol: 2e-2f, minCosSim: 0.9995, maxAbsTol: 5e-3f);
+        }
+
+        // 3. MslEmitter.EmitFusedResidualLayerNorm (PreNormAdd and PostNormAdd, 16 x 256)
+        const int lnRows = 16, lnDim = 256;
+        float[] lnX = RandomArray(rng, lnRows * lnDim);
+        float[] lnRes = RandomArray(rng, lnRows * lnDim);
+        float[] lnGamma = RandomArray(rng, lnDim, scale: 1.5f);
+        float[] lnBeta = RandomArray(rng, lnDim, scale: 0.5f);
+        foreach (var mode in new[] { ResidualLayerNormMode.PreNormAdd, ResidualLayerNormMode.PostNormAdd })
+        {
+            string kName = $"res_ln_{mode}";
+            string msl = MslEmitter.EmitFusedResidualLayerNorm(kName, mode, epsilon: 1e-5f, hasGamma: true, hasBeta: true, dataType: IrDataType.Float32);
+            var pso = engine.CompilePipeline(msl, kName);
+
+            float[] expected = CpuResidualLayerNorm(lnX, lnRes, lnGamma, lnBeta, lnRows, lnDim, 1e-5f, mode);
+            using var dX = engine.AllocateSharedBuffer<float>(lnX);
+            using var dR = engine.AllocateSharedBuffer<float>(lnRes);
+            using var dG = engine.AllocateSharedBuffer<float>(lnGamma);
+            using var dB = engine.AllocateSharedBuffer<float>(lnBeta);
+            using var dO = engine.AllocateSharedBuffer<float>(lnRows * lnDim);
+
+            var p = new ResLnParams(lnRows, lnDim, 1e-5f);
+            ReadOnlySpan<byte> pBytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref p, 1));
+            Span<MetalBufferBinding> bindings =
+            [
+                new(MetalComputeEngine.GetBufferHandle(dX), 0, 0),
+                new(MetalComputeEngine.GetBufferHandle(dR), 0, 1),
+                new(MetalComputeEngine.GetBufferHandle(dG), 0, 2),
+                new(MetalComputeEngine.GetBufferHandle(dB), 0, 3),
+                new(MetalComputeEngine.GetBufferHandle(dO), 0, 4)
+            ];
+            engine.DispatchCompute(pso, MTLSize.Create1D(lnRows), MTLSize.Create1D(128), bindings, pBytes, inlineConstantIndex: 5u);
+
+            float[] actual = new float[lnRows * lnDim];
+            dO.CopyToHost(actual);
+            AssertParity(kName, expected, actual, maxRelTol: 1e-4f, minCosSim: 0.9999);
+        }
+
+        // 4. MslEmitter.EmitFusedElementwiseChain (Mul -> Add -> Silu, 4096 elements)
+        const int elemN = 4096;
+        var steps = new FusedElementwiseStep[]
+        {
+            new(IrOpCode.Mul, LeftSlot: -1, RightSlot: -1, ScalarConstant: 0.5f, UsesScalarConstant: true),
+            new(IrOpCode.Add, LeftSlot: 0, RightSlot: -1, ScalarConstant: 0.1f, UsesScalarConstant: true),
+            new(IrOpCode.Silu, LeftSlot: 1)
+        };
+        string chainMsl = MslEmitter.EmitFusedElementwiseChain("elem_chain_kernel", inputCount: 1, steps, IrDataType.Float32);
+        var chainPso = engine.CompilePipeline(chainMsl, "elem_chain_kernel");
+        float[] chainIn = RandomArray(rng, elemN, scale: 3.0f);
+        float[] refChain = new float[elemN];
+        for (int i = 0; i < elemN; i++)
+        {
+            float v = chainIn[i] * 0.5f + 0.1f;
+            refChain[i] = v / (1f + MathF.Exp(-v));
+        }
+        using (var dIn = engine.AllocateSharedBuffer<float>(chainIn))
+        using (var dOut = engine.AllocateSharedBuffer<float>(elemN))
+        {
+            uint countVal = elemN;
+            ReadOnlySpan<byte> nBytes = MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref countVal, 1));
+            Span<MetalBufferBinding> bindings =
+            [
+                new(MetalComputeEngine.GetBufferHandle(dIn), 0, 0),
+                new(MetalComputeEngine.GetBufferHandle(dOut), 0, 1)
+            ];
+            engine.DispatchCompute(chainPso, MTLSize.Create1D((elemN + 127) / 128), MTLSize.Create1D(128), bindings, nBytes, inlineConstantIndex: 2u);
+            float[] gpuChain = new float[elemN];
+            dOut.CopyToHost(gpuChain);
+            AssertParity("elem_chain_kernel", refChain, gpuChain, maxRelTol: 1e-4f, minCosSim: 0.9999);
+        }
+
+        // 5. Full GraphCompiler.Compile(graph).CombinedMslLibrary compiles cleanly on M6
+        var gb = new IrGraphBuilder("m6_transformer_ffn");
+        IrValue gx = gb.Input("x", IrShape.Matrix(4, 8));
+        IrValue gw1 = gb.Input("w1", IrShape.Matrix(8, 16));
+        IrValue gb1 = gb.Input("b1", IrShape.Vector(16));
+        IrValue gw2 = gb.Input("w2", IrShape.Matrix(16, 8));
+        IrValue gb2 = gb.Input("b2", IrShape.Vector(8));
+        IrValue gg = gb.Input("gamma", IrShape.Vector(8));
+        IrValue gbt = gb.Input("beta", IrShape.Vector(8));
+        IrValue h = gb.Gelu(gb.Add(gb.MatMul(gx, gw1), gb1));
+        IrValue pr = gb.Add(gb.MatMul(h, gw2), gb2);
+        IrValue rln = gb.Add(gb.LayerNorm(pr, gg, gbt, axis: -1, epsilon: 1e-5f), gx);
+        IrValue fout = gb.Silu(gb.Add(gb.Mul(rln, gb.Constant(0.5f, "half")), gb.Constant(0.1f, "shift")));
+        CompiledGraphPlan plan = GraphCompiler.Compile(gb.Build(fout));
+
+        Assert.False(string.IsNullOrWhiteSpace(plan.CombinedMslLibrary));
+        IntPtr lib = MetalDriver.NativeRuntime.CompileLibrary(engine.DeviceHandle, plan.CombinedMslLibrary!, out string? libErr);
+        try
+        {
+            Assert.True(lib != IntPtr.Zero, $"CombinedMslLibrary failed to compile on M6: {libErr}");
+        }
+        finally
+        {
+            if (lib != IntPtr.Zero) MetalDriver.NativeRuntime.ReleaseObject(lib);
+        }
+        output.WriteLine($"CombinedMslLibrary compiled cleanly on M6 ({plan.CombinedMslLibrary!.Length} chars, {plan.Steps.Count} fused steps).");
+    }
+
+    [Fact]
+    [Trait("Hardware", "Metal")]
+    public void MetalHardware_RepeatedDispatches_DoNotLeakOrCrash()
+    {
+        if (!MetalDriver.IsAvailable()) return;
+
+        using var engine = new MetalComputeEngine();
+        engine.Initialize();
+
+        const int n = 4096;
+        float[] a = new float[n];
+        float[] b = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            a[i] = i;
+            b[i] = 1.0f;
+        }
+
+        using var dA = engine.AllocateSharedBuffer<float>(a);
+        using var dB = engine.AllocateSharedBuffer<float>(b);
+        using var dC = engine.AllocateSharedBuffer<float>(n);
+
+        var sw = Stopwatch.StartNew();
+        for (int iter = 0; iter < 500; iter++)
+        {
+            engine.DispatchVectorAdd(dA, dB, dC, n);
+        }
+        sw.Stop();
+
+        float[] outArr = new float[n];
+        dC.CopyToHost(outArr);
+        Assert.Equal(1.0f, outArr[0]);
+        Assert.Equal(n, outArr[n - 1]);
+        output.WriteLine($"500 consecutive dispatches completed in {sw.Elapsed.TotalMilliseconds:F2} ms ({sw.Elapsed.TotalMicroseconds / 500.0:F1} us/dispatch).");
+    }
+
+    private void AssertParity(string name, float[] expected, float[] actual, float maxRelTol, double minCosSim, double elapsedMs = -1, float maxAbsTol = 1e-4f)
+    {
+        Assert.Equal(expected.Length, actual.Length);
+        float maxRelErr = 0f;
+        float maxAbsErr = 0f;
+        int worstIdx = 0;
+        double dot = 0, normE = 0, normA = 0;
+        for (int i = 0; i < expected.Length; i++)
+        {
+            float e = expected[i];
+            float a = actual[i];
+            Assert.False(float.IsNaN(a) || float.IsInfinity(a), $"{name}: non-finite value at index {i} ({a})");
+            float abs = MathF.Abs(a - e);
+            if (abs > maxAbsErr) maxAbsErr = abs;
+            float rel = abs / MathF.Max(MathF.Abs(e), 1e-6f);
+            if (rel > maxRelErr)
+            {
+                maxRelErr = rel;
+                worstIdx = i;
+            }
+            dot += (double)e * a;
+            normE += (double)e * e;
+            normA += (double)a * a;
+        }
+        double denom = Math.Sqrt(normE) * Math.Sqrt(normA);
+        double cosSim = denom > 0 ? dot / denom : 1.0;
+        string timing = elapsedMs >= 0 ? $", time={elapsedMs:F3} ms" : "";
+        output.WriteLine($"[PARITY] {name}: maxAbsErr={maxAbsErr:E3}, maxRelErr={maxRelErr:E3} (at [{worstIdx}]: exp={expected[worstIdx]:E4}, act={actual[worstIdx]:E4}), cosSim={cosSim:F6}{timing}");
+        // Combined tolerance: pass if absolute error is within noise floor (handles near-zero cancellation / FP16 rounding) or relative error within tolerance.
+        bool ok = maxRelErr <= maxRelTol || maxAbsErr <= maxAbsTol;
+        Assert.True(ok, $"{name}: maxRelErr {maxRelErr:E3} exceeded {maxRelTol:E3} (maxAbsErr={maxAbsErr:E3} > {maxAbsTol:E3} at [{worstIdx}]: exp={expected[worstIdx]:E4}, act={actual[worstIdx]:E4})");
+        Assert.True(cosSim >= minCosSim, $"{name}: cosSim {cosSim:F6} fell below {minCosSim:F6}");
+    }
+
+    private static float[] RandomArray(Random rng, int len, float scale = 1.0f)
+    {
+        var arr = new float[len];
+        for (int i = 0; i < len; i++)
+            arr[i] = (float)(rng.NextDouble() * 2.0 - 1.0) * scale;
+        return arr;
+    }
+
+    private static Half[] ToHalfArray(float[] src)
+    {
+        var dst = new Half[src.Length];
+        for (int i = 0; i < src.Length; i++) dst[i] = (Half)src[i];
+        return dst;
+    }
+
+    private static float[] CpuGemm(float[] a, float[] b, float[] cInit, int m, int n, int k, float alpha, float beta)
+    {
+        var c = new float[m * n];
+        for (int i = 0; i < m; i++)
+        {
+            for (int j = 0; j < n; j++)
+            {
+                float acc = 0f;
+                for (int l = 0; l < k; l++) acc += a[i * k + l] * b[l * n + j];
+                float prev = beta != 0f ? cInit[i * n + j] : 0f;
+                c[i * n + j] = alpha * acc + beta * prev;
+            }
+        }
+        return c;
+    }
+
+    private static float[] CpuGemmEpilogue(float[] a, float[] b, float[]? bias, int m, int n, int k, FusedEpilogueKind epilogue)
+    {
+        var c = new float[m * n];
+        for (int i = 0; i < m; i++)
+        {
+            for (int j = 0; j < n; j++)
+            {
+                float acc = 0f;
+                for (int l = 0; l < k; l++) acc += a[i * k + l] * b[l * n + j];
+                if (bias != null) acc += bias[j];
+                acc = epilogue switch
+                {
+                    FusedEpilogueKind.Relu => MathF.Max(acc, 0f),
+                    FusedEpilogueKind.Gelu => 0.5f * acc * (1f + MathF.Tanh(0.7978845608f * (acc + 0.044715f * acc * acc * acc))),
+                    FusedEpilogueKind.Silu => acc / (1f + MathF.Exp(-acc)),
+                    _ => acc
+                };
+                c[i * n + j] = acc;
+            }
+        }
+        return c;
+    }
+
+    private static float[] CpuResidualLayerNorm(
+        float[] x, float[] res, float[] gamma, float[] beta, int rows, int dim, float eps, ResidualLayerNormMode mode)
+    {
+        var outArr = new float[rows * dim];
+        for (int r = 0; r < rows; r++)
+        {
+            int b = r * dim;
+            float sum = 0f;
+            for (int c = 0; c < dim; c++)
+                sum += mode == ResidualLayerNormMode.PreNormAdd ? x[b + c] + res[b + c] : x[b + c];
+            float mean = sum / dim;
+            float var = 0f;
+            for (int c = 0; c < dim; c++)
+            {
+                float v = mode == ResidualLayerNormMode.PreNormAdd ? x[b + c] + res[b + c] : x[b + c];
+                float d = v - mean;
+                var += d * d;
+            }
+            float invStd = 1f / MathF.Sqrt(var / dim + eps);
+            for (int c = 0; c < dim; c++)
+            {
+                float v = mode == ResidualLayerNormMode.PreNormAdd ? x[b + c] + res[b + c] : x[b + c];
+                float norm = (v - mean) * invStd * gamma[c] + beta[c];
+                if (mode == ResidualLayerNormMode.PostNormAdd) norm += res[b + c];
+                outArr[b + c] = norm;
+            }
+        }
+        return outArr;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct GemmEpilogueParams(uint M, uint N, uint K, uint BiasStride);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct ResLnParams(uint Rows, uint HiddenDim, float Epsilon);
 
     private sealed class MockMetalRuntime : IMetalRuntime, IDisposable
     {

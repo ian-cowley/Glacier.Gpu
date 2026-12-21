@@ -48,11 +48,14 @@ public enum MTLGPUFamily : long
     Apple7 = 1007,  // M1 / A14
     Apple8 = 1008,  // M2 / A15 / A16
     Apple9 = 1009,  // M3 / M4 / A17 Pro / A18
-    Apple10 = 1010, // M5 / M6 / next-gen Apple Silicon
+    Apple10 = 1010, // M5 / next-gen Apple Silicon
+    Apple11 = 1011, // M6 (macOS 27.3 SDK verified)
     Mac2 = 2002,
     Common1 = 3001,
     Common2 = 3002,
-    Common3 = 3003
+    Common3 = 3003,
+    Metal3 = 5001,
+    Metal4 = 5002
 }
 
 /// <summary>

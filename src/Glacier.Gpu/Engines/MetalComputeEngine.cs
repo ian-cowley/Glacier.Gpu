@@ -825,14 +825,21 @@ public sealed unsafe class MetalComputeEngine : IGpuEngine
             throw new ArgumentException($"Buffer must be allocated on AppleSiliconMetal (was {buffer.DeviceType}).", paramName);
     }
 
-    private static IntPtr ExtractMetalBufferHandle<T>(GpuBuffer<T> buffer) where T : unmanaged
+    /// <summary>
+    /// Extracts the underlying native Objective-C <c>id&lt;MTLBuffer&gt;</c> handle from a shared Metal <see cref="GpuBuffer{T}"/>.
+    /// Unlike <see cref="GpuBuffer{T}.DevicePointer"/> (which holds the CPU/GPU shared <c>contents</c> address),
+    /// this handle is required for <c>setBuffer:offset:atIndex:</c> dispatches.
+    /// </summary>
+    public static IntPtr GetBufferHandle<T>(GpuBuffer<T> buffer) where T : unmanaged
     {
+        EnsureSharedMetalBuffer(buffer, nameof(buffer));
         if (buffer.UnderlyingResource is MetalNativeHandleLease lease && lease.Handle != IntPtr.Zero)
             return lease.Handle;
-        if (buffer.DevicePointer != IntPtr.Zero)
-            return buffer.DevicePointer;
         throw new InvalidOperationException("Metal buffer does not carry a valid native MTLBuffer handle.");
     }
+
+    internal static IntPtr ExtractMetalBufferHandle<T>(GpuBuffer<T> buffer) where T : unmanaged
+        => GetBufferHandle(buffer);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct GemmParamsNative(uint M, uint N, uint K, float Alpha, float Beta);

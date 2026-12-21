@@ -131,13 +131,13 @@ public static unsafe partial class MetalDriver
     [SupportedOSPlatform("ios")]
     [LibraryImport(LibObjc, EntryPoint = "objc_msgSend")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial IntPtr MsgSend_IntPtr_IntPtr_OutIntPtr(IntPtr receiver, IntPtr selector, IntPtr arg1, out IntPtr arg2);
+    private static partial IntPtr MsgSend_IntPtr_IntPtr_RefIntPtr(IntPtr receiver, IntPtr selector, IntPtr arg1, ref IntPtr arg2);
 
     [SupportedOSPlatform("macos")]
     [SupportedOSPlatform("ios")]
     [LibraryImport(LibObjc, EntryPoint = "objc_msgSend")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]
-    private static partial IntPtr MsgSend_IntPtr_IntPtr_IntPtr_OutIntPtr(IntPtr receiver, IntPtr selector, IntPtr arg1, IntPtr arg2, out IntPtr arg3);
+    private static partial IntPtr MsgSend_IntPtr_IntPtr_IntPtr_RefIntPtr(IntPtr receiver, IntPtr selector, IntPtr arg1, IntPtr arg2, ref IntPtr arg3);
 
     [SupportedOSPlatform("macos")]
     [SupportedOSPlatform("ios")]
@@ -335,7 +335,8 @@ public static unsafe partial class MetalDriver
         bool Probe(MTLGPUFamily fam) => supportsFamily != null && supportsFamily(fam);
 
         MTLGPUFamily highest = MTLGPUFamily.Unknown;
-        if (Probe(MTLGPUFamily.Apple10)) highest = MTLGPUFamily.Apple10;
+        if (Probe(MTLGPUFamily.Apple11)) highest = MTLGPUFamily.Apple11;
+        else if (Probe(MTLGPUFamily.Apple10)) highest = MTLGPUFamily.Apple10;
         else if (Probe(MTLGPUFamily.Apple9)) highest = MTLGPUFamily.Apple9;
         else if (Probe(MTLGPUFamily.Apple8)) highest = MTLGPUFamily.Apple8;
         else if (Probe(MTLGPUFamily.Apple7)) highest = MTLGPUFamily.Apple7;
@@ -343,8 +344,8 @@ public static unsafe partial class MetalDriver
 
         if (lower.Contains("m6", StringComparison.Ordinal))
         {
-            var fam = highest >= MTLGPUFamily.Apple10 ? highest : MTLGPUFamily.Apple10;
-            int cores = lower.Contains("ultra") ? 80 : lower.Contains("max") ? 40 : lower.Contains("pro") ? 20 : 10;
+            var fam = highest >= MTLGPUFamily.Apple11 ? highest : MTLGPUFamily.Apple11;
+            int cores = lower.Contains("ultra") ? 80 : lower.Contains("max") ? 40 : lower.Contains("pro") ? 20 : 12;
             return new AppleSiliconFamilyInfo("Apple M6", $"Apple Silicon M6 ({fam})", fam, cores, true, true, true, true);
         }
 
@@ -392,6 +393,7 @@ public static unsafe partial class MetalDriver
 
         return highest switch
         {
+            MTLGPUFamily.Apple11 => new AppleSiliconFamilyInfo("Apple Silicon Gen11", "Apple Silicon (Apple11)", highest, 12, true, true, true, true),
             MTLGPUFamily.Apple10 => new AppleSiliconFamilyInfo("Apple Silicon Gen10", "Apple Silicon (Apple10)", highest, 16, true, true, true, true),
             MTLGPUFamily.Apple9 => new AppleSiliconFamilyInfo("Apple Silicon Gen9", "Apple Silicon (Apple9)", highest, 10, true, true, true, true),
             MTLGPUFamily.Apple8 => new AppleSiliconFamilyInfo("Apple Silicon Gen8", "Apple Silicon (Apple8)", highest, 10, true, false, false, false),
@@ -674,7 +676,8 @@ public static unsafe partial class MetalDriver
                 ulong maxWorkingSet = MsgSend_UInt64(device, SelRegisterNameNative("recommendedMaxWorkingSetSize"));
 
                 MTLGPUFamily highest = MTLGPUFamily.Unknown;
-                if (SupportsFamilyApple(device, MTLGPUFamily.Apple10)) highest = MTLGPUFamily.Apple10;
+                if (SupportsFamilyApple(device, MTLGPUFamily.Apple11)) highest = MTLGPUFamily.Apple11;
+                else if (SupportsFamilyApple(device, MTLGPUFamily.Apple10)) highest = MTLGPUFamily.Apple10;
                 else if (SupportsFamilyApple(device, MTLGPUFamily.Apple9)) highest = MTLGPUFamily.Apple9;
                 else if (SupportsFamilyApple(device, MTLGPUFamily.Apple8)) highest = MTLGPUFamily.Apple8;
                 else if (SupportsFamilyApple(device, MTLGPUFamily.Apple7)) highest = MTLGPUFamily.Apple7;
@@ -782,12 +785,13 @@ public static unsafe partial class MetalDriver
             try
             {
                 IntPtr nsSource = CreateNsString(mslSource);
-                IntPtr library = MsgSend_IntPtr_IntPtr_IntPtr_OutIntPtr(
+                IntPtr nsError = IntPtr.Zero;
+                IntPtr library = MsgSend_IntPtr_IntPtr_IntPtr_RefIntPtr(
                     device,
                     SelRegisterNameNative("newLibraryWithSource:options:error:"),
                     nsSource,
                     IntPtr.Zero,
-                    out IntPtr nsError);
+                    ref nsError);
 
                 if (nsError != IntPtr.Zero)
                 {
@@ -829,11 +833,12 @@ public static unsafe partial class MetalDriver
             IntPtr pool = AutoreleasePoolPushNative();
             try
             {
-                IntPtr pso = MsgSend_IntPtr_IntPtr_OutIntPtr(
+                IntPtr nsError = IntPtr.Zero;
+                IntPtr pso = MsgSend_IntPtr_IntPtr_RefIntPtr(
                     device,
                     SelRegisterNameNative("newComputePipelineStateWithFunction:error:"),
                     function,
-                    out IntPtr nsError);
+                    ref nsError);
 
                 if (nsError != IntPtr.Zero)
                 {
@@ -960,7 +965,15 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void EndEncodingApple(IntPtr encoder)
         {
-            MsgSend_Void(encoder, SelRegisterNameNative("endEncoding"));
+            IntPtr pool = AutoreleasePoolPushNative();
+            try
+            {
+                MsgSend_Void(encoder, SelRegisterNameNative("endEncoding"));
+            }
+            finally
+            {
+                AutoreleasePoolPopNative(pool);
+            }
         }
 
         [SupportedOSPlatform("macos")]
@@ -968,7 +981,15 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void CommitApple(IntPtr commandBuffer)
         {
-            MsgSend_Void(commandBuffer, SelRegisterNameNative("commit"));
+            IntPtr pool = AutoreleasePoolPushNative();
+            try
+            {
+                MsgSend_Void(commandBuffer, SelRegisterNameNative("commit"));
+            }
+            finally
+            {
+                AutoreleasePoolPopNative(pool);
+            }
         }
 
         [SupportedOSPlatform("macos")]
@@ -976,7 +997,15 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void WaitUntilCompletedApple(IntPtr commandBuffer)
         {
-            MsgSend_Void(commandBuffer, SelRegisterNameNative("waitUntilCompleted"));
+            IntPtr pool = AutoreleasePoolPushNative();
+            try
+            {
+                MsgSend_Void(commandBuffer, SelRegisterNameNative("waitUntilCompleted"));
+            }
+            finally
+            {
+                AutoreleasePoolPopNative(pool);
+            }
         }
 
         [SupportedOSPlatform("macos")]
