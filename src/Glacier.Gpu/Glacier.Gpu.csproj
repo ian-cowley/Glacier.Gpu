@@ -14,8 +14,9 @@
 
     <!-- NuGet Package Properties -->
     <PackageId>Glacier.Gpu</PackageId>
-    <Version>2.0.0</Version>
-    <PackageReleaseNotes>v2.0.0: Unified GpuBuffer&lt;T&gt; (CopyFromHost, CopyToHost, CopyFromDevice, element-offset slice transfers, allocation, and disposal) across all five backends (NVIDIA CUDA, AMD ROCm/HIP with hipDeviceSynchronize, Vulkan including VulkanMegaArena slices, Direct3D 12, and Apple Metal) via GpuBackendKind; added DeviceSync, HsacoBundle multi-arch Code Object V5 inspection/extraction/validation, HipDriver.TryCompileCov5WithHipRtc, PinnedHostBuffer&lt;T&gt;, GpuMemoryCapabilities, and GpuBufferPool&lt;T&gt; with full Native AOT and Trim analyzer compliance.</PackageReleaseNotes>
+    <Version>2.1.0</Version>
+    <PackageReleaseNotes>v2.1.0: Verified Apple Silicon M6 Metal 4 backend with AAPCS64 ABI fixes; updated Glacier.Strix references to Glacier.Engine.
+v2.0.0: Unified GpuBuffer&lt;T&gt; (CopyFromHost, CopyToHost, CopyFromDevice, element-offset slice transfers, allocation, and disposal) across all five backends (NVIDIA CUDA, AMD ROCm/HIP with hipDeviceSynchronize, Vulkan including VulkanMegaArena slices, Direct3D 12, and Apple Metal) via GpuBackendKind; added DeviceSync, HsacoBundle multi-arch Code Object V5 inspection/extraction/validation, HipDriver.TryCompileCov5WithHipRtc, PinnedHostBuffer&lt;T&gt;, GpuMemoryCapabilities, and GpuBufferPool&lt;T&gt; with full Native AOT and Trim analyzer compliance.</PackageReleaseNotes>
     <Authors>Ian Cowley</Authors>
     <Company>Glacier High-Performance Ecosystem</Company>
     <Description>Heterogeneous Bare-Metal GPU Compute Engine in C# .NET 10 with unified GpuBuffer&lt;T&gt;, DeviceSync, and Glacier.Compute integration. Bypasses CUDA runtime to execute raw SASS machine code, multi-slot persistent ring buffer megakernels, Direct3D 12 compute shaders, DirectML NPU graphs, Vulkan 1.3 BDA/MegaArena compute, AMD RDNA/CDNA COv5 HSACO execution, and Apple Silicon Metal.</Description>
