@@ -11,7 +11,7 @@ using Glacier.Gpu.Drivers;
 namespace Glacier.Gpu.Engines;
 
 /// <summary>
-/// Reusable Vulkan command-buffer &amp; fence batch recorder ported from Glacier.Strix <c>VkRuntime</c>.
+/// Reusable Vulkan command-buffer &amp; fence batch recorder ported from Glacier.Engine <c>VkRuntime</c>.
 /// Records multiple BDA push-constant compute dispatches, compute-to-compute memory barriers,
 /// and indirect dispatches into a single <c>vkQueueSubmit</c> with zero per-dispatch heap allocations.
 /// </summary>
