@@ -7,7 +7,8 @@ Glacier.Gpu
 ├── Factory/       GpuEngineFactory capability probes and adapter selection
 ├── Common/        IGpuEngine, GpuDeviceInfo, GpuBackendKind, GpuBuffer<T>, DeviceSync,
 │                  PinnedHostBuffer<T>, GpuMemoryCapabilities, GpuBufferPool<T>, UnifiedMemoryBlock<T>
-├── Drivers/       Native AOT bindings: CuDriver, HipDriver, VulkanDriver, MetalDriver, IMetalRuntime, DirectMlDriver, NativeDriverResolver
+├── Drivers/       Native AOT bindings: CuDriver, HipDriver, VulkanDriver, MetalDriver, IMetalRuntime,
+│                  DirectMlDriver, XdnaNpuDriver, NativeDriverResolver
 ├── Compilation/   KernelCompiler (ptxas / PTX JIT), KernelCache, KernelSources, GlacierComputeBridge, HsacoBundle
 ├── RingBuffer/    PersistentRingBuffer (Vyukov sequence turn lease) and 64-byte GpuWorkTask
 └── Engines/       NvidiaSassEngine, CudaGraphExecutor, AmdRdnaEngine, D3D12ComputeEngine, D3D12TransferContext,
@@ -24,7 +25,7 @@ Glacier.Gpu
 3. **Windows HIP Synchronization & Attribute ABI:** `HipDriver` uses ROCm `hipDeviceAttribute_t` indices (`Integrated = 16`, `ComputeCapabilityMajor = 23`, `MaxThreadsPerBlock = 56`, `ComputeCapabilityMinor = 61`, `MultiprocessorCount = 63`, `WarpSize = 87`). Windows `amdhip64*.dll` returns `hipErrorNotSupported (801)` for `hipCtxSynchronize`, so `AmdRdnaEngine.Synchronize()` calls `hipDeviceSynchronize()`.
 4. **Windows Isolation:** `D3D12ComputeEngine` isolates `Vortice.Direct3D12` and `DXGI` calls behind `[SupportedOSPlatform("windows")]` and `[MethodImpl(MethodImplOptions.NoInlining)]` boundaries. This lets the assembly load on Linux without missing-DLL errors.
 5. **Engine & Unified Buffer Boundaries (`GpuBackendKind` & `DeviceSync`):**
-   - `GpuBuffer<T>` tracks `GpuBackendKind` (`Cuda`, `Hip`, `Vulkan`, `D3D12`, `Metal`, `HostMapped`) separately from `GpuDeviceType` so multi-API GPUs (for example RTX 4060 via CUDA vs. Vulkan, or Radeon 890M via HIP vs. Vulkan vs. D3D12) route `CopyFromHost`, `CopyToHost`, and `CopyFromDevice` unambiguously.
+   - `GpuBuffer<T>` tracks `GpuBackendKind` (`Cuda`, `Hip`, `Vulkan`, `D3D12`, `Metal`, `HostMapped`, `XdnaNpu`) separately from `GpuDeviceType` so multi-API GPUs (for example RTX 4060 via CUDA vs. Vulkan, or Radeon 890M via HIP vs. Vulkan vs. D3D12) route `CopyFromHost`, `CopyToHost`, and `CopyFromDevice` unambiguously.
    - `D3D12TransferContext` manages a thread-safe compute transfer queue per `ID3D12Device` via `ConditionalWeakTable<ID3D12Device, D3D12TransferContext>`, allowing both `AllocateD3D12(ID3D12Device, ...)` and `AllocateD3D12(D3D12ComputeEngine, ...)` to execute host/device and same-device transfers cleanly behind `[SupportedOSPlatform("windows")]`.
    - `VulkanContext.DownloadDeviceBuffer` checks `VulkanDeviceBuffer.IsHostCached`: bulk (`> 4096 B`) reads from uncached `HOST_VISIBLE` memory route through `DownloadViaStaging` (`HOST_CACHED`) to avoid slow uncached WC BAR reads, while small reads (`<= 4096 B`) map directly.
    - `AmdRdnaEngine` supports HIP zero-copy host-mapped memory (`hipHostMalloc`), `hipMemcpy` DMA, and HSACO module loading (`LoadModule` / `LoadModuleForCurrentArch` / `GetFunction` / `LaunchKernel`) backed by `HsacoBundle` multi-arch Code Object V5 parsing and COv6 rejection.
@@ -60,7 +61,7 @@ Captures repeating kernel chains on non-blocking CUDA streams using `cuStreamBeg
 
 ---
 
-## 5. Apple Silicon Metal (`MetalDriver`, `IMetalRuntime`, `MetalComputeEngine` — experimental, not yet run on Apple hardware)
+## 5. Apple Silicon Metal 4 (`MetalDriver`, `IMetalRuntime`, `MetalComputeEngine`)
 
 ```mermaid
 %%{init: {'theme': 'base', 'themeVariables': {
@@ -74,7 +75,7 @@ Captures repeating kernel chains on non-blocking CUDA streams using `cuStreamBeg
   'fontFamily': 'Inter, Segoe UI, sans-serif'
 }}}%%
 flowchart LR
-    Engine["MetalComputeEngine (IGpuEngine)"] --> Runtime["IMetalRuntime (Native or Mock)"]
+    Engine["MetalComputeEngine (IGpuEngine)"] --> Runtime["IMetalRuntime (Native or CI Double)"]
     Runtime -->|macOS / iOS Guard| Driver["MetalDriver (LibraryImport libobjc + Metal.framework)"]
     Engine -->|MTLStorageModeShared| UMA["Zero-Copy GpuBuffer / UnifiedMemoryBlock"]
     Engine -->|Runtime MSL Compile| PSO["Cached MTLComputePipelineState"]
@@ -86,12 +87,13 @@ flowchart LR
     style Queue fill:#181a20,stroke:#06b6d4,color:#e5e7eb
 ```
 
-- **ARM64 / x64 ABI Safety:** `MetalDriver` calls `objc_msgSend` exclusively through non-variadic typed `[LibraryImport]` trampolines with 1-byte `byte` marshaling for Objective-C `BOOL` and `nuint`/`nint` sizing (`MTLSize`), guarded behind `OperatingSystem.IsMacOS() || OperatingSystem.IsIOS()` and `[MethodImpl(MethodImplOptions.NoInlining)]`.
-- **Zero-Copy UMA & Mockability:** `MetalComputeEngine` allocates `MTLStorageModeShared` buffers mapped into both CPU `Span<T>` and GPU `MTLBuffer` handles, and accepts `IMetalRuntime` so full dispatch and lifecycle paths execute deterministically in CI on Windows/Linux.
+- **AAPCS64 ABI & Autorelease Hygiene:** `MetalDriver` invokes `objc_msgSend` exclusively through non-variadic typed `[LibraryImport]` trampolines with 1-byte `byte` marshaling for Objective-C `BOOL`, pre-zeroed `ref IntPtr` slots for `NSError**` selectors (`newLibraryWithSource:options:error:` and `newComputePipelineStateWithFunction:error:`), cached Objective-C selectors, and scoped `@autoreleasepool` guards, isolated behind `OperatingSystem.IsMacOS() || OperatingSystem.IsIOS()` and `[MethodImpl(MethodImplOptions.NoInlining)]`.
+- **Zero-Copy UMA & Cross-Platform CI Testing:** `MetalComputeEngine` detects `MTLGPUFamilyApple11` / Metal 4 (`Apple M6`), allocates `MTLResourceStorageModeShared` buffers mapped into both CPU `Span<T>` and GPU `MTLBuffer` handles (`133.75 GB/s` measured on Apple M6 `192 MiB` `vector_add`), and accepts `IMetalRuntime` mocks so dispatch and caching paths remain testable on Windows and Linux CI hosts.
 
 ---
 
-## 6. DirectML NPU & Graph Delegate (`DirectMlGraphDelegate`)
+## 6. DirectML Graph Delegate & AMD XDNA 2 NPU (`DirectMlGraphDelegate` & `XdnaNpuDriver`)
 
 - `DirectMlDriver` classifies NPU adapters (Qualcomm Hexagon, Intel AI Boost, AMD XDNA / Ryzen AI) via `IsNpuDescription` and selects targets with `DirectMlAdapterPreference` (`AutoNpuFirst`, `NpuOnly`, `GpuOnly`, `ExplicitIndex`).
 - `DirectMlGraphBuilder` validates shapes for `Gemm`, `Convolution` (NCHW with stride, padding, dilation, groups), `ElementWiseAdd` (broadcast), `ActivationRelu`, and `ActivationGelu`, compiling via `DirectMlGraphDelegate` with automatic `SoftwareFallback` when `DirectML.dll` is absent.
+- `XdnaNpuDriver` binds directly to the Xilinx Runtime C API (`xrt_coreutil.dll` on Windows `System32` and `libxrt_coreutil.so.2` on Linux) with 64-bit `ulong` `xrtBufferFlags`, RFC 4122 big-endian `xuid_t` parsing, ERT `IsSafeToCloseRunHandle` guards (`TryCloseRunSafely` refuses in-flight or timed-out `xrtRunHandle` closes), and Linux `/dev/accel/accelN` `DRM_IOCTL_AMDXDNA_GET_INFO` (`0xC0106447`) AIE2P tile/clock/firmware queries.
