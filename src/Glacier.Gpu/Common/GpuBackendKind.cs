@@ -30,5 +30,8 @@ public enum GpuBackendKind
     Metal = 5,
 
     /// <summary>Host-mapped / CPU-accessible unified or pinned memory.</summary>
-    HostMapped = 6
+    HostMapped = 6,
+
+    /// <summary>AMD XDNA / XDNA 2 NPU via Xilinx Runtime (<c>xrt_coreutil.dll</c> / <c>libxrt_coreutil.so.2</c>) or Linux <c>amdxdna</c> accel DRM.</summary>
+    XdnaNpu = 7
 }

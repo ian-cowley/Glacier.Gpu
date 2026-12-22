@@ -57,6 +57,34 @@ public static class NativeDriverResolver
         return false;
     }
 
+    internal static bool TryLoadXrtLibrary(out IntPtr handle)
+    {
+        var asm = typeof(NativeDriverResolver).Assembly;
+        if (OperatingSystem.IsWindows())
+        {
+            if (NativeLibrary.TryLoad("xrt_coreutil.dll", asm, DllImportSearchPath.System32, out handle) ||
+                NativeLibrary.TryLoad("xrt_coreutil.dll", asm, null, out handle))
+            {
+                return handle != IntPtr.Zero;
+            }
+        }
+        else if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
+        {
+            if (NativeLibrary.TryLoad("libxrt_coreutil.so.2", out handle) ||
+                NativeLibrary.TryLoad("libxrt_coreutil.so", out handle) ||
+                NativeLibrary.TryLoad("/opt/xilinx/xrt/lib/libxrt_coreutil.so.2", out handle) ||
+                NativeLibrary.TryLoad("/opt/xilinx/xrt/lib/libxrt_coreutil.so", out handle) ||
+                NativeLibrary.TryLoad("/usr/lib64/libxrt_coreutil.so.2", out handle) ||
+                NativeLibrary.TryLoad("/usr/lib/x86_64-linux-gnu/libxrt_coreutil.so.2", out handle))
+            {
+                return handle != IntPtr.Zero;
+            }
+        }
+
+        handle = IntPtr.Zero;
+        return false;
+    }
+
     private static IntPtr Resolve(string libraryName, System.Reflection.Assembly assembly, DllImportSearchPath? searchPath)
     {
         if (libraryName == "nvcuda.dll")
@@ -107,6 +135,11 @@ public static class NativeDriverResolver
                     NativeLibrary.TryLoad("libvulkan.so", assembly, searchPath, out handle))
                     return handle;
             }
+        }
+        else if (libraryName == "xrt_coreutil.dll")
+        {
+            if (TryLoadXrtLibrary(out IntPtr handle))
+                return handle;
         }
         return IntPtr.Zero;
     }
