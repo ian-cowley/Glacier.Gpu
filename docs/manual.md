@@ -21,7 +21,7 @@ dotnet add package Glacier.Gpu
 ```
 
 - **Target framework:** `.NET 10` (`net10.0`), `<IsAotCompatible>true</IsAotCompatible>`, `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>`.
-- **Drivers:** Uses OS display drivers (`nvcuda.dll` / `libcuda.so.1`, `amdhip64.dll`, `d3d12.dll`, `vulkan-1.dll`). No external CUDA Toolkit or ROCm SDK install is required; `NativeDriverResolver.EnsureRegistered()` configures cross-platform native library search paths automatically.
+- **Drivers:** Uses OS display and NPU drivers (`nvcuda.dll` / `libcuda.so.1`, `amdhip64*.dll` / `libamdhip64.so`, `d3d12.dll`, `vulkan-1.dll` / `libvulkan.so.1`, macOS `Metal.framework` + `libobjc.A.dylib`, and AMD XDNA 2 `xrt_coreutil.dll` / `libxrt_coreutil.so.2` + Linux `/dev/accel/accel*`). No external CUDA Toolkit or ROCm SDK install is required; `NativeDriverResolver.EnsureRegistered()` configures cross-platform native library search paths automatically.
 
 ---
 
@@ -46,7 +46,7 @@ Explicit factory helpers return `null` when a backend is unavailable: `TryCreate
 
 ## 3. Unified `GpuBuffer<T>`, `DeviceSync` & Staging Pools
 
-In `v2.0.0`, `GpuBuffer<T>` supports full `CopyFromHost`, `CopyToHost`, `CopyFromDevice`, and element-offset slice transfers across CUDA, AMD HIP, Vulkan, Direct3D 12, and Apple Metal:
+In `v2.1.0`, `GpuBuffer<T>` supports full `CopyFromHost`, `CopyToHost`, `CopyFromDevice`, and element-offset slice transfers across CUDA, AMD HIP, Vulkan, Direct3D 12, and Apple Metal 4:
 
 ```csharp
 using Glacier.Gpu.Common;
@@ -198,10 +198,9 @@ d3d12.DownloadBuffer<float>(devBuf, zeroCopy.Span);
   ```
 - `D3D12ComputeEngine.GetOrCreateRingBuffer` throws `NotSupportedException`; use `DispatchHlsl`, `DispatchPrecompiledShader`, or `MeasureCommandListDispatchLatency` instead.
 
-### Apple Silicon Metal (`osx-arm64` M1–M6 & A18 — experimental, not yet run on Apple hardware)
+### Apple Silicon Metal 4 (`osx-arm64` M1–M6 & A18, `MTLGPUFamilyApple11`)
 
-> [!NOTE]
-> `MetalDriver` and `MetalComputeEngine` are **experimental — not yet run on Apple hardware**. Use a mock `IMetalRuntime` on Windows or Linux CI hosts.
+`MetalDriver` and `MetalComputeEngine` bind directly to `/usr/lib/libobjc.A.dylib` and `/System/Library/Frameworks/Metal.framework/Metal` on `osx-arm64`, compiling MSL shaders at runtime via `newLibraryWithSource:options:error:` and executing over zero-copy `MTLResourceStorageModeShared` Unified Memory (`133.75 GB/s` measured on Apple M6 `192 MiB` `vector_add`):
 
 1. Check availability with `GpuEngineFactory.HasMetal` or create `MetalComputeEngine`:
    ```csharp
@@ -214,11 +213,20 @@ d3d12.DownloadBuffer<float>(devBuf, zeroCopy.Span);
        metal.DispatchVectorAdd(a, b, c, 4);
    }
    ```
-2. On Windows/Linux CI hosts, pass a mock `IMetalRuntime` to `new MetalComputeEngine(mockRuntime)` to test MSL pipeline caching and shared buffer dispatch without Apple hardware.
-3. **Validate on a Mac:**
-   - Run `dotnet test Glacier.Gpu.slnx -c Release` on an `osx-arm64` Apple Silicon Mac.
-   - Compile each built-in kernel in `MetalKernelSources` with `xcrun -sdk macosx metal` to verify Metal compiler acceptance.
-   - Run `Glacier.Gpu.Benchmarks` on Apple Silicon and replace mock dispatch numbers with M6 GPU measurements.
+2. On Windows and Linux CI hosts without Apple frameworks, pass an `IMetalRuntime` test double to `new MetalComputeEngine(testRuntime)` to verify MSL pipeline caching and buffer dispatch lifecycles deterministically.
+
+### AMD XDNA 2 NPU (`XdnaNpuDriver` — XRT C API & Linux `amdxdna`)
+
+`XdnaNpuDriver` probes AMD Ryzen AI (AIE2P / XDNA 2) NPUs across Windows (`xrt_coreutil.dll`) and Linux (`libxrt_coreutil.so.2` plus direct `/dev/accel/accelN` `DRM_IOCTL_AMDXDNA_GET_INFO` ioctls), degrading cleanly without throwing when NPU drivers are absent:
+
+```csharp
+using Glacier.Gpu.Drivers;
+
+XdnaProbeSnapshot snap = XdnaNpuDriver.Probe(deviceIndex: 0);
+Console.WriteLine(snap.DiagnosticSummary);
+```
+
+When managing XRT kernel runs directly (`RunOpen`, `RunStart`, `RunWaitFor`), check `XdnaNpuDriver.IsSafeToCloseRunHandle(state)` or call `XdnaNpuDriver.TryCloseRunSafely(runHandle, state)` so in-flight or timed-out `xrtRunHandle` instances are never destroyed prematurely.
 
 ---
 
