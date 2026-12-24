@@ -180,6 +180,48 @@ public static unsafe partial class MetalDriver
     private static partial IntPtr MTLCopyAllDevicesNative();
 
     // =========================================================================
+    // Cached Objective-C Selectors & Classes (macOS/iOS only; lazy via NoInlining)
+    // =========================================================================
+
+    [SupportedOSPlatform("macos")]
+    [SupportedOSPlatform("ios")]
+    private static class AppleSelectors
+    {
+        public static readonly IntPtr Count = SelRegisterNameNative("count");
+        public static readonly IntPtr ObjectAtIndex = SelRegisterNameNative("objectAtIndex:");
+        public static readonly IntPtr Name = SelRegisterNameNative("name");
+        public static readonly IntPtr HasUnifiedMemory = SelRegisterNameNative("hasUnifiedMemory");
+        public static readonly IntPtr IsLowPower = SelRegisterNameNative("isLowPower");
+        public static readonly IntPtr IsHeadless = SelRegisterNameNative("isHeadless");
+        public static readonly IntPtr RecommendedMaxWorkingSetSize = SelRegisterNameNative("recommendedMaxWorkingSetSize");
+        public static readonly IntPtr SupportsFamily = SelRegisterNameNative("supportsFamily:");
+        public static readonly IntPtr NewCommandQueue = SelRegisterNameNative("newCommandQueue");
+        public static readonly IntPtr NewBufferWithLengthOptions = SelRegisterNameNative("newBufferWithLength:options:");
+        public static readonly IntPtr NewBufferWithBytesLengthOptions = SelRegisterNameNative("newBufferWithBytes:length:options:");
+        public static readonly IntPtr Contents = SelRegisterNameNative("contents");
+        public static readonly IntPtr Length = SelRegisterNameNative("length");
+        public static readonly IntPtr NewLibraryWithSourceOptionsError = SelRegisterNameNative("newLibraryWithSource:options:error:");
+        public static readonly IntPtr LocalizedDescription = SelRegisterNameNative("localizedDescription");
+        public static readonly IntPtr NewFunctionWithName = SelRegisterNameNative("newFunctionWithName:");
+        public static readonly IntPtr NewComputePipelineStateWithFunctionError = SelRegisterNameNative("newComputePipelineStateWithFunction:error:");
+        public static readonly IntPtr MaxTotalThreadsPerThreadgroup = SelRegisterNameNative("maxTotalThreadsPerThreadgroup");
+        public static readonly IntPtr ThreadExecutionWidth = SelRegisterNameNative("threadExecutionWidth");
+        public static readonly IntPtr CommandBuffer = SelRegisterNameNative("commandBuffer");
+        public static readonly IntPtr ComputeCommandEncoder = SelRegisterNameNative("computeCommandEncoder");
+        public static readonly IntPtr SetComputePipelineState = SelRegisterNameNative("setComputePipelineState:");
+        public static readonly IntPtr SetBufferOffsetAtIndex = SelRegisterNameNative("setBuffer:offset:atIndex:");
+        public static readonly IntPtr SetBytesLengthAtIndex = SelRegisterNameNative("setBytes:length:atIndex:");
+        public static readonly IntPtr DispatchThreadgroupsThreadsPerThreadgroup = SelRegisterNameNative("dispatchThreadgroups:threadsPerThreadgroup:");
+        public static readonly IntPtr DispatchThreadsThreadsPerThreadgroup = SelRegisterNameNative("dispatchThreads:threadsPerThreadgroup:");
+        public static readonly IntPtr EndEncoding = SelRegisterNameNative("endEncoding");
+        public static readonly IntPtr Commit = SelRegisterNameNative("commit");
+        public static readonly IntPtr WaitUntilCompleted = SelRegisterNameNative("waitUntilCompleted");
+        public static readonly IntPtr StringWithUtf8String = SelRegisterNameNative("stringWithUTF8String:");
+        public static readonly IntPtr Utf8String = SelRegisterNameNative("UTF8String");
+        public static readonly IntPtr NsStringClass = ObjcGetClassNative("NSString");
+    }
+
+    // =========================================================================
     // Availability & Safe Guarded Entry Points
     // =========================================================================
 
@@ -248,7 +290,7 @@ public static unsafe partial class MetalDriver
                 devices = MTLCopyAllDevicesNative();
                 if (devices != IntPtr.Zero)
                 {
-                    return (int)MsgSend_NUInt(devices, SelRegisterNameNative("count"));
+                    return (int)MsgSend_NUInt(devices, AppleSelectors.Count);
                 }
             }
             finally
@@ -291,11 +333,11 @@ public static unsafe partial class MetalDriver
                 devices = MTLCopyAllDevicesNative();
                 if (devices != IntPtr.Zero)
                 {
-                    nuint count = MsgSend_NUInt(devices, SelRegisterNameNative("count"));
+                    nuint count = MsgSend_NUInt(devices, AppleSelectors.Count);
                     if ((nuint)deviceIndex >= count)
                         throw new ArgumentOutOfRangeException(nameof(deviceIndex), $"Metal device index {deviceIndex} out of range (count={count}).");
 
-                    IntPtr borrowed = MsgSend_IntPtr_NUInt(devices, SelRegisterNameNative("objectAtIndex:"), (nuint)deviceIndex);
+                    IntPtr borrowed = MsgSend_IntPtr_NUInt(devices, AppleSelectors.ObjectAtIndex, (nuint)deviceIndex);
                     if (borrowed != IntPtr.Zero)
                     {
                         return ObjcRetainNative(borrowed);
@@ -406,7 +448,7 @@ public static unsafe partial class MetalDriver
     // Native IMetalRuntime Implementation
     // =========================================================================
 
-    private sealed class NativeMetalRuntime : IMetalRuntime
+    internal sealed class NativeMetalRuntime : IMetalRuntime
     {
         public bool IsAvailable => MetalDriver.IsAvailable();
 
@@ -643,6 +685,96 @@ public static unsafe partial class MetalDriver
             throw new PlatformNotSupportedException("Apple Metal runtime is only supported on macOS and iOS.");
         }
 
+        internal void DispatchThreadgroupsSync(
+            IntPtr commandQueue,
+            IntPtr pipelineState,
+            MTLSize threadgroupsPerGrid,
+            MTLSize threadsPerThreadgroup,
+            ReadOnlySpan<Engines.MetalBufferBinding> buffers,
+            ReadOnlySpan<byte> inlineBytes,
+            nuint inlineIndex)
+        {
+            EnsureValidHandle(commandQueue, nameof(commandQueue));
+            EnsureValidHandle(pipelineState, nameof(pipelineState));
+            if (inlineBytes.Length > 4096)
+                throw new ArgumentOutOfRangeException(nameof(inlineBytes), "Metal setBytes inline buffer cannot exceed 4096 bytes.");
+            for (int i = 0; i < buffers.Length; i++)
+                EnsureValidHandle(buffers[i].BufferHandle, nameof(buffers));
+
+            if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
+            {
+                DispatchThreadgroupsSyncApple(
+                    commandQueue,
+                    pipelineState,
+                    threadgroupsPerGrid,
+                    threadsPerThreadgroup,
+                    buffers,
+                    inlineBytes,
+                    inlineIndex);
+                return;
+            }
+            throw new PlatformNotSupportedException("Apple Metal runtime is only supported on macOS and iOS.");
+        }
+
+        [SupportedOSPlatform("macos")]
+        [SupportedOSPlatform("ios")]
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void DispatchThreadgroupsSyncApple(
+            IntPtr commandQueue,
+            IntPtr pipelineState,
+            MTLSize threadgroupsPerGrid,
+            MTLSize threadsPerThreadgroup,
+            ReadOnlySpan<Engines.MetalBufferBinding> buffers,
+            ReadOnlySpan<byte> inlineBytes,
+            nuint inlineIndex)
+        {
+            IntPtr pool = AutoreleasePoolPushNative();
+            IntPtr encoder = IntPtr.Zero;
+            bool ended = false;
+            try
+            {
+                IntPtr cmdBuffer = MsgSend_IntPtr(commandQueue, AppleSelectors.CommandBuffer);
+                if (cmdBuffer == IntPtr.Zero)
+                    throw new InvalidOperationException("Failed to create MTLCommandBuffer.");
+
+                encoder = MsgSend_IntPtr(cmdBuffer, AppleSelectors.ComputeCommandEncoder);
+                if (encoder == IntPtr.Zero)
+                    throw new InvalidOperationException("Failed to create MTLComputeCommandEncoder.");
+
+                MsgSend_Void_IntPtr(encoder, AppleSelectors.SetComputePipelineState, pipelineState);
+
+                for (int i = 0; i < buffers.Length; i++)
+                {
+                    ref readonly var b = ref buffers[i];
+                    MsgSend_Void_IntPtr_NUInt_NUInt(encoder, AppleSelectors.SetBufferOffsetAtIndex, b.BufferHandle, b.Offset, b.Index);
+                }
+
+                if (!inlineBytes.IsEmpty)
+                {
+                    fixed (byte* pData = inlineBytes)
+                    {
+                        MsgSend_Void_IntPtr_NUInt_NUInt(encoder, AppleSelectors.SetBytesLengthAtIndex, (IntPtr)pData, (nuint)inlineBytes.Length, inlineIndex);
+                    }
+                }
+
+                MsgSend_Void_MTLSize_MTLSize(encoder, AppleSelectors.DispatchThreadgroupsThreadsPerThreadgroup, threadgroupsPerGrid, threadsPerThreadgroup);
+                MsgSend_Void(encoder, AppleSelectors.EndEncoding);
+                ended = true;
+
+                MsgSend_Void(cmdBuffer, AppleSelectors.Commit);
+                MsgSend_Void(cmdBuffer, AppleSelectors.WaitUntilCompleted);
+            }
+            finally
+            {
+                if (encoder != IntPtr.Zero && !ended)
+                {
+                    try { MsgSend_Void(encoder, AppleSelectors.EndEncoding); }
+                    catch { /* Best-effort cleanup before popping pool */ }
+                }
+                AutoreleasePoolPopNative(pool);
+            }
+        }
+
         private static void EnsureValidHandle(IntPtr handle, string paramName)
         {
             if (handle == IntPtr.Zero)
@@ -667,13 +799,13 @@ public static unsafe partial class MetalDriver
             IntPtr pool = AutoreleasePoolPushNative();
             try
             {
-                IntPtr nsName = MsgSend_IntPtr(device, SelRegisterNameNative("name"));
+                IntPtr nsName = MsgSend_IntPtr(device, AppleSelectors.Name);
                 string name = ReadNsString(nsName) ?? "Apple Metal GPU";
 
-                bool unified = MsgSend_Byte(device, SelRegisterNameNative("hasUnifiedMemory")) != 0;
-                bool lowPower = MsgSend_Byte(device, SelRegisterNameNative("isLowPower")) != 0;
-                bool headless = MsgSend_Byte(device, SelRegisterNameNative("isHeadless")) != 0;
-                ulong maxWorkingSet = MsgSend_UInt64(device, SelRegisterNameNative("recommendedMaxWorkingSetSize"));
+                bool unified = MsgSend_Byte(device, AppleSelectors.HasUnifiedMemory) != 0;
+                bool lowPower = MsgSend_Byte(device, AppleSelectors.IsLowPower) != 0;
+                bool headless = MsgSend_Byte(device, AppleSelectors.IsHeadless) != 0;
+                ulong maxWorkingSet = MsgSend_UInt64(device, AppleSelectors.RecommendedMaxWorkingSetSize);
 
                 MTLGPUFamily highest = MTLGPUFamily.Unknown;
                 if (SupportsFamilyApple(device, MTLGPUFamily.Apple11)) highest = MTLGPUFamily.Apple11;
@@ -705,7 +837,7 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static bool SupportsFamilyApple(IntPtr device, MTLGPUFamily family)
         {
-            return MsgSend_Byte_NInt(device, SelRegisterNameNative("supportsFamily:"), (nint)family) != 0;
+            return MsgSend_Byte_NInt(device, AppleSelectors.SupportsFamily, (nint)family) != 0;
         }
 
         [SupportedOSPlatform("macos")]
@@ -713,7 +845,7 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static IntPtr CreateCommandQueueApple(IntPtr device)
         {
-            IntPtr queue = MsgSend_IntPtr(device, SelRegisterNameNative("newCommandQueue"));
+            IntPtr queue = MsgSend_IntPtr(device, AppleSelectors.NewCommandQueue);
             if (queue == IntPtr.Zero)
                 throw new InvalidOperationException("Failed to create MTLCommandQueue.");
             return queue;
@@ -727,7 +859,7 @@ public static unsafe partial class MetalDriver
             nuint allocLen = byteLength < 16 ? 16 : byteLength;
             IntPtr buf = MsgSend_IntPtr_NUInt_NUInt(
                 device,
-                SelRegisterNameNative("newBufferWithLength:options:"),
+                AppleSelectors.NewBufferWithLengthOptions,
                 allocLen,
                 (nuint)MTLResourceOptions.StorageModeShared);
 
@@ -748,7 +880,7 @@ public static unsafe partial class MetalDriver
             {
                 IntPtr buf = MsgSend_IntPtr_IntPtr_NUInt_NUInt(
                     device,
-                    SelRegisterNameNative("newBufferWithBytes:length:options:"),
+                    AppleSelectors.NewBufferWithBytesLengthOptions,
                     (IntPtr)pData,
                     (nuint)data.Length,
                     (nuint)MTLResourceOptions.StorageModeShared);
@@ -764,7 +896,7 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static IntPtr GetBufferContentsApple(IntPtr buffer)
         {
-            return MsgSend_IntPtr(buffer, SelRegisterNameNative("contents"));
+            return MsgSend_IntPtr(buffer, AppleSelectors.Contents);
         }
 
         [SupportedOSPlatform("macos")]
@@ -772,7 +904,7 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static nuint GetBufferLengthApple(IntPtr buffer)
         {
-            return MsgSend_NUInt(buffer, SelRegisterNameNative("length"));
+            return MsgSend_NUInt(buffer, AppleSelectors.Length);
         }
 
         [SupportedOSPlatform("macos")]
@@ -788,14 +920,14 @@ public static unsafe partial class MetalDriver
                 IntPtr nsError = IntPtr.Zero;
                 IntPtr library = MsgSend_IntPtr_IntPtr_IntPtr_RefIntPtr(
                     device,
-                    SelRegisterNameNative("newLibraryWithSource:options:error:"),
+                    AppleSelectors.NewLibraryWithSourceOptionsError,
                     nsSource,
                     IntPtr.Zero,
                     ref nsError);
 
                 if (nsError != IntPtr.Zero)
                 {
-                    IntPtr descNs = MsgSend_IntPtr(nsError, SelRegisterNameNative("localizedDescription"));
+                    IntPtr descNs = MsgSend_IntPtr(nsError, AppleSelectors.LocalizedDescription);
                     errorMessage = ReadNsString(descNs);
                 }
 
@@ -816,7 +948,7 @@ public static unsafe partial class MetalDriver
             try
             {
                 IntPtr nsName = CreateNsString(functionName);
-                return MsgSend_IntPtr_IntPtr(library, SelRegisterNameNative("newFunctionWithName:"), nsName);
+                return MsgSend_IntPtr_IntPtr(library, AppleSelectors.NewFunctionWithName, nsName);
             }
             finally
             {
@@ -836,13 +968,13 @@ public static unsafe partial class MetalDriver
                 IntPtr nsError = IntPtr.Zero;
                 IntPtr pso = MsgSend_IntPtr_IntPtr_RefIntPtr(
                     device,
-                    SelRegisterNameNative("newComputePipelineStateWithFunction:error:"),
+                    AppleSelectors.NewComputePipelineStateWithFunctionError,
                     function,
                     ref nsError);
 
                 if (nsError != IntPtr.Zero)
                 {
-                    IntPtr descNs = MsgSend_IntPtr(nsError, SelRegisterNameNative("localizedDescription"));
+                    IntPtr descNs = MsgSend_IntPtr(nsError, AppleSelectors.LocalizedDescription);
                     errorMessage = ReadNsString(descNs);
                 }
 
@@ -859,7 +991,7 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static nuint GetMaxTotalThreadsPerThreadgroupApple(IntPtr pipelineState)
         {
-            return MsgSend_NUInt(pipelineState, SelRegisterNameNative("maxTotalThreadsPerThreadgroup"));
+            return MsgSend_NUInt(pipelineState, AppleSelectors.MaxTotalThreadsPerThreadgroup);
         }
 
         [SupportedOSPlatform("macos")]
@@ -867,7 +999,7 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static nuint GetThreadExecutionWidthApple(IntPtr pipelineState)
         {
-            return MsgSend_NUInt(pipelineState, SelRegisterNameNative("threadExecutionWidth"));
+            return MsgSend_NUInt(pipelineState, AppleSelectors.ThreadExecutionWidth);
         }
 
         [SupportedOSPlatform("macos")]
@@ -878,7 +1010,7 @@ public static unsafe partial class MetalDriver
             IntPtr pool = AutoreleasePoolPushNative();
             try
             {
-                IntPtr cb = MsgSend_IntPtr(commandQueue, SelRegisterNameNative("commandBuffer"));
+                IntPtr cb = MsgSend_IntPtr(commandQueue, AppleSelectors.CommandBuffer);
                 if (cb == IntPtr.Zero)
                     throw new InvalidOperationException("Failed to create MTLCommandBuffer.");
                 return ObjcRetainNative(cb);
@@ -897,7 +1029,7 @@ public static unsafe partial class MetalDriver
             IntPtr pool = AutoreleasePoolPushNative();
             try
             {
-                IntPtr enc = MsgSend_IntPtr(commandBuffer, SelRegisterNameNative("computeCommandEncoder"));
+                IntPtr enc = MsgSend_IntPtr(commandBuffer, AppleSelectors.ComputeCommandEncoder);
                 if (enc == IntPtr.Zero)
                     throw new InvalidOperationException("Failed to create MTLComputeCommandEncoder.");
                 return ObjcRetainNative(enc);
@@ -913,7 +1045,7 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void SetComputePipelineStateApple(IntPtr encoder, IntPtr pipelineState)
         {
-            MsgSend_Void_IntPtr(encoder, SelRegisterNameNative("setComputePipelineState:"), pipelineState);
+            MsgSend_Void_IntPtr(encoder, AppleSelectors.SetComputePipelineState, pipelineState);
         }
 
         [SupportedOSPlatform("macos")]
@@ -921,7 +1053,7 @@ public static unsafe partial class MetalDriver
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void SetBufferApple(IntPtr encoder, IntPtr buffer, nuint offset, nuint index)
         {
-            MsgSend_Void_IntPtr_NUInt_NUInt(encoder, SelRegisterNameNative("setBuffer:offset:atIndex:"), buffer, offset, index);
+            MsgSend_Void_IntPtr_NUInt_NUInt(encoder, AppleSelectors.SetBufferOffsetAtIndex, buffer, offset, index);
         }
 
         [SupportedOSPlatform("macos")]
@@ -932,7 +1064,7 @@ public static unsafe partial class MetalDriver
             if (data.IsEmpty) return;
             fixed (byte* pData = data)
             {
-                MsgSend_Void_IntPtr_NUInt_NUInt(encoder, SelRegisterNameNative("setBytes:length:atIndex:"), (IntPtr)pData, (nuint)data.Length, index);
+                MsgSend_Void_IntPtr_NUInt_NUInt(encoder, AppleSelectors.SetBytesLengthAtIndex, (IntPtr)pData, (nuint)data.Length, index);
             }
         }
 
@@ -943,7 +1075,7 @@ public static unsafe partial class MetalDriver
         {
             MsgSend_Void_MTLSize_MTLSize(
                 encoder,
-                SelRegisterNameNative("dispatchThreadgroups:threadsPerThreadgroup:"),
+                AppleSelectors.DispatchThreadgroupsThreadsPerThreadgroup,
                 threadgroupsPerGrid,
                 threadsPerThreadgroup);
         }
@@ -955,7 +1087,7 @@ public static unsafe partial class MetalDriver
         {
             MsgSend_Void_MTLSize_MTLSize(
                 encoder,
-                SelRegisterNameNative("dispatchThreads:threadsPerThreadgroup:"),
+                AppleSelectors.DispatchThreadsThreadsPerThreadgroup,
                 threadsPerGrid,
                 threadsPerThreadgroup);
         }
@@ -968,7 +1100,7 @@ public static unsafe partial class MetalDriver
             IntPtr pool = AutoreleasePoolPushNative();
             try
             {
-                MsgSend_Void(encoder, SelRegisterNameNative("endEncoding"));
+                MsgSend_Void(encoder, AppleSelectors.EndEncoding);
             }
             finally
             {
@@ -984,7 +1116,7 @@ public static unsafe partial class MetalDriver
             IntPtr pool = AutoreleasePoolPushNative();
             try
             {
-                MsgSend_Void(commandBuffer, SelRegisterNameNative("commit"));
+                MsgSend_Void(commandBuffer, AppleSelectors.Commit);
             }
             finally
             {
@@ -1000,7 +1132,7 @@ public static unsafe partial class MetalDriver
             IntPtr pool = AutoreleasePoolPushNative();
             try
             {
-                MsgSend_Void(commandBuffer, SelRegisterNameNative("waitUntilCompleted"));
+                MsgSend_Void(commandBuffer, AppleSelectors.WaitUntilCompleted);
             }
             finally
             {
@@ -1016,8 +1148,7 @@ public static unsafe partial class MetalDriver
             byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(text + "\0");
             fixed (byte* pUtf8 = utf8)
             {
-                IntPtr nsStringClass = ObjcGetClassNative("NSString");
-                return MsgSend_IntPtr_IntPtr(nsStringClass, SelRegisterNameNative("stringWithUTF8String:"), (IntPtr)pUtf8);
+                return MsgSend_IntPtr_IntPtr(AppleSelectors.NsStringClass, AppleSelectors.StringWithUtf8String, (IntPtr)pUtf8);
             }
         }
 
@@ -1027,7 +1158,7 @@ public static unsafe partial class MetalDriver
         private static string? ReadNsString(IntPtr nsString)
         {
             if (nsString == IntPtr.Zero) return null;
-            IntPtr utf8Ptr = MsgSend_IntPtr(nsString, SelRegisterNameNative("UTF8String"));
+            IntPtr utf8Ptr = MsgSend_IntPtr(nsString, AppleSelectors.Utf8String);
             return Marshal.PtrToStringUTF8(utf8Ptr);
         }
     }

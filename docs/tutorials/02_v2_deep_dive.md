@@ -1,6 +1,6 @@
-# Tutorial 02: Glacier.Gpu v2.0.0 Deep Dive
+# Tutorial 02: Glacier.Gpu v2.1.0 Deep Dive
 
-`Glacier.Gpu` `2.0.0` exposes bare-metal NVIDIA CUDA, AMD ROCm/HIP, Direct3D 12, DirectML, Vulkan 1.3, and experimental Apple Metal directly from `.NET 10` through OS display drivers—without installing a multi-gigabyte vendor SDK just to allocate VRAM. This guide walks through unified `GpuBuffer<T>` slices, `CudaGraphExecutor` replay, `HsacoBundle` validation on AMD RDNA/CDNA, Vulkan arena allocation, and honest driver gating.
+`Glacier.Gpu` `2.1.0` exposes bare-metal NVIDIA CUDA, AMD ROCm/HIP, Direct3D 12, DirectML, Vulkan 1.3, Apple Silicon Metal 4 (`MTLGPUFamilyApple11`), and AMD XDNA 2 NPUs (`XdnaNpuDriver`) directly from `.NET 10` through OS display and NPU drivers—without installing a multi-gigabyte vendor SDK just to allocate VRAM. This guide walks through unified `GpuBuffer<T>` slices, `CudaGraphExecutor` replay, `HsacoBundle` validation on AMD RDNA/CDNA, Vulkan arena allocation, and honest driver gating.
 
 ## 1. Unified `GpuBuffer<T>`, `GpuBufferPool<T>`, and `DeviceSync`
 
@@ -94,7 +94,7 @@ Notice `DeviceSync.SynchronizeHip()` (`hipDeviceSynchronize`): prefer it over `H
 - **Capturing CUDA Graphs on the legacy null stream:** CUDA rejects capture on stream `0`. Always pass `CudaGraphExecutor.StreamHandle` or let `CudaGraphExecutor` create its own `CU_STREAM_NON_BLOCKING` stream.
 - **Calling `GpuEngineFactory.CreateOptimalEngine()` in driverless CI:** Wrap live GPU tests in `[Trait("Hardware", "Gpu")]` so `--filter "Hardware!=Gpu"` passes cleanly without drivers.
 - **Forgetting `graph.Invalidate()` after reallocating buffers:** Replaying a captured CUDA Graph against freed device pointers fails loudly if you are lucky and silently corrupts state if you are not.
-- **Assuming `MetalComputeEngine` runs on Windows/Linux:** `MetalComputeEngine` targets `osx-arm64` Apple Silicon; pass a mock `IMetalRuntime` in cross-platform tests.
+- **Assuming `MetalComputeEngine` runs native shaders on Windows/Linux:** `MetalComputeEngine` executes native Metal 4 / MSL pipelines on `osx-arm64` Apple Silicon; pass an `IMetalRuntime` mock in cross-platform Windows/Linux CI tests.
 
 ## Next Step
 

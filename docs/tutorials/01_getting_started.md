@@ -8,7 +8,7 @@ This guide walks through installing `Glacier.Gpu`, probing local GPU adapters wi
 - A supported display or compute driver on your host:
   - Windows: Direct3D 12, DirectML, NVIDIA CUDA (`nvcuda.dll`), AMD HIP (`amdhip64.dll`), or Vulkan (`vulkan-1.dll`)
   - Linux: NVIDIA CUDA (`libcuda.so.1`), AMD HIP (`libamdhip64.so`), or Vulkan (`libvulkan.so.1`)
-  - macOS (`osx-arm64`): Apple Silicon Metal (`MetalComputeEngine`, experimental)
+  - macOS (`osx-arm64`): Apple Silicon Metal 4 (`MetalComputeEngine`, M1–M6 / `MTLGPUFamilyApple11`)
 
 ## Step 1: Add the Package
 
@@ -62,7 +62,7 @@ dotnet test Glacier.Gpu.slnx -c Release
 
 ## Next Steps
 
-- Continue to [Tutorial 02: Glacier.Gpu v2.0.0 Deep Dive](02_v2_deep_dive.md) for `GpuBufferPool<T>`, `CudaGraphExecutor`, `HsacoBundle` COv5 validation, and `VulkanMegaArena`.
-- Read the [User Manual](../manual.md) for `PersistentRingBuffer`, `CudaGraphExecutor`, `AmdRdnaEngine` HSACO kernels, `VulkanMegaArena`, and TDR troubleshooting.
+- Continue to [Tutorial 02: Glacier.Gpu v2.1.0 Deep Dive](02_v2_deep_dive.md) for `GpuBufferPool<T>`, `CudaGraphExecutor`, `HsacoBundle` COv5 validation, `VulkanMegaArena`, Apple Metal 4 UMA, and `XdnaNpuDriver`.
+- Read the [User Manual](../manual.md) for `PersistentRingBuffer`, `CudaGraphExecutor`, `AmdRdnaEngine` HSACO kernels, `MetalComputeEngine`, `XdnaNpuDriver`, `VulkanMegaArena`, and TDR troubleshooting.
 - Review [Architecture](../architecture.md) for the 64-byte `GpuWorkTask` descriptor layout and driver isolation rules.
-- Check [Benchmarks](../benchmarks.md) for measured CUDA Graph, HIP, Direct3D 12, DirectML, and Vulkan results.
+- Check [Benchmarks](../benchmarks.md) for measured CUDA Graph, HIP, Direct3D 12, DirectML, Vulkan, Apple M6 Metal 4, and AMD XDNA 2 results.

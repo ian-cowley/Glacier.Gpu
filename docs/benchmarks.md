@@ -1,15 +1,12 @@
 # Glacier.Gpu Benchmarks
 
-All measurements below come from physical hardware execution on this workstation. Synthetic bandwidth/VRAM model tables present inside `RealWorldBenchmarks` methods 1 and 3 are omitted here.
+All measurements below come from physical hardware execution across our Windows 11, Fedora 45 Linux, and Apple Silicon M6 macOS test hosts. Synthetic bandwidth/VRAM model tables present inside `RealWorldBenchmarks` methods 1 and 3 are omitted here.
 
-## Test Environment
+## Test Environments
 
-- **CPU:** AMD Ryzen AI 9 HX 370 (12 cores / 24 threads, Zen 5)
-- **Discrete GPU:** NVIDIA GeForce RTX 4060 Laptop GPU (8 GB GDDR6, Ada Lovelace `sm_89`)
-- **Integrated GPU:** AMD Radeon 890M Graphics (16 CUs / 8 WGPs, RDNA 3.5 `gfx1150`, Wave32)
-- **RAM:** 31 GB
-- **OS:** Windows 11 (`10.0.26300.0`)
-- **Runtime:** `.NET 10.0.16` (`.NET SDK 11.0.101`, Release x64)
+- **Windows 11 Dual-GPU & XDNA 2 Workstation:** AMD Ryzen AI 9 HX 370 (12 cores / 24 threads, Zen 5, 31 GB RAM, Windows 11 `10.0.26300.0`), NVIDIA GeForce RTX 4060 Laptop GPU (8 GB GDDR6, Ada Lovelace `sm_89`), AMD Radeon 890M Graphics (16 CUs / 8 WGPs, RDNA 3.5 `gfx1150`, Wave32), AMD XDNA 2 NPU (`kipudrv.inf` `32.0.20102.4480` `aie2p`, XRT `2.21.0.8679`), `.NET 10.0.16` (`.NET SDK 11.0.101`, Release x64)
+- **EVO-X1 Fedora 45 Linux Workstation:** AMD Ryzen AI 9 HX 370 (12 cores / 24 threads, Zen 5, 48 GB LPDDR5X, Fedora 45 Linux `7.3.8-300.fc45.x86_64`), AMD Radeon 890M Graphics (`gfx1150`, ROCm 7.2), AMD XDNA 2 NPU (`/dev/accel/accel0` `amdxdna` `0.10`, `8x6` AIE2P tiles, FW `1.1.2.64`, `1267 / 1800 MHz`, XRT `2.28.0.9187`), `.NET 10.0.15` (Release x64)
+- **Apple Silicon M6 Mac Mini:** Apple M6 (12 CPU cores: 2 Super + 4 Performance + 6 Efficiency; 12 GPU cores, `MTLGPUFamilyApple11` Metal 4; 32 GiB UMA, `24.96 GiB` `recommendedMaxWorkingSetSize`), `macOS 27.3.0`, `.NET 10.0.16` (`.NET SDK 11.0.101`, Release `Arm64`)
 
 ## Reproduce Locally
 
@@ -74,7 +71,7 @@ Workload: `500` sequential `16 KB` alloc/free cycles (`vkAllocateMemory` vs `Vul
 | **NVIDIA RTX 4060 Laptop** | `Sg=32 [32..32], ReqSg32=True, BDA=True, CoopMat(F16=True, I8=False)` | `518.39 us` -> **0.070 us/buf** (**7,426.8x**) | `64.28 us (424 B)` -> **65.61 us (0 B, 0.98x)** -> **8.26 us/k (1 B/batch, 7.78x)** |
 | **AMD Radeon 890M** | `Sg=64 [32..64], ReqSg32=True, BDA=True, CoopMat(F16=True, I8=True)` | `504.11 us` -> **0.087 us/buf** (**5,794.4x**) | `77.82 us (424 B)` -> **71.45 us (0 B, 1.09x)** -> **5.81 us/k (1 B/batch, 13.38x)** |
 
-## 6. v2.0.0 Unified `GpuBuffer<T>` Transfers & `GpuBufferPool<T>` Reuse (Benchmark 8)
+## 6. v2.1.0 Unified `GpuBuffer<T>` Transfers & `GpuBufferPool<T>` Reuse (Benchmark 8)
 
 Workload: `16 MB` (`4,194,304` `float`s) `CopyFromHost` (`HtoD`), `CopyFromDevice` (`DtoD`), and `CopyToHost` (`DtoH`) across `10` iterations, plus `1,000` `GpuBufferPool<float>` `Rent` + `Return` cycles (`1,024` elements):
 
@@ -88,10 +85,21 @@ Workload: `16 MB` (`4,194,304` `float`s) `CopyFromHost` (`HtoD`), `CopyFromDevic
 
 ---
 
-## 7. DirectML Graph Delegate & Metal Dispatch (`BenchmarkDotNet v0.15.8 ShortRun`)
+## 7. DirectML Graph Delegate & Apple Silicon M6 Metal 4 Dispatch
 
-> [!NOTE]
-> The Apple Silicon Metal backend is **experimental — not yet run on Apple hardware**. Metal numbers below use `mock runtime — measures managed dispatch overhead only, not GPU performance`.
+### 7.1 Apple Silicon M6 Metal 4 UMA Bandwidth & Command Dispatch (`MTLGPUFamilyApple11`)
+
+Measured in `Release` `Arm64` on **Apple M6 Mac Mini** (`macOS 27.3.0`, 12 GPU cores, 32 GiB UMA, `.NET 10.0.16`, `DOTNET_GCHeapHardLimit=0x180000000`):
+
+| Operation / Mode | Workload & Scope | Median Latency | p95 Latency | Measured Throughput / Rate |
+| :--- | :--- | ---: | ---: | ---: |
+| `vector_add_fp32_uma` (`MetalComputeEngine`) | `64 MiB/vec` (`192 MiB` total), zero-copy `MTLStorageModeShared` (5/30 iters) | `1.5052 ms` | `1.5555 ms` | **133.75 GB/s** |
+| `dispatch_latency_vector_add` (Unbatched) | `N=4,096`, `500` back-to-back commit+wait dispatches (1/5 batches) | `53.7793 ms` | `62.8211 ms` | **107.56 us/dispatch** |
+| Batched Single-`MTLCommandBuffer` Dispatch | `200` compute dispatches encoded into one `MTLCommandBuffer` + single wait | `3.34 ms` | — | **16.7 us/dispatch** (`8.0x` vs `133.2 us` unbatched) |
+
+*Note: `IMetalRuntime` mocks remain in `Glacier.Gpu.Tests` and `MetalAndDirectMlBenchmarks` so Windows and Linux CI runners verify managed MSL pipeline caching and buffer lifecycles without loading macOS frameworks.*
+
+### 7.2 DirectML Graph Delegate (`BenchmarkDotNet v0.15.8 ShortRun`, Ryzen AI 9 HX 370 Win11)
 
 Reproduce with `dotnet run --project benchmarks/Glacier.Gpu.Benchmarks/Glacier.Gpu.Benchmarks.csproj -c Release -- --job short --filter *MetalAndDirectMlBenchmarks*`:
 
@@ -99,11 +107,20 @@ Reproduce with `dotnet run --project benchmarks/Glacier.Gpu.Benchmarks/Glacier.G
 | :--- | :--- | ---: | ---: | ---: |
 | `DirectMlGraphDelegate` Build+Compile | `GEMM + ElementWiseAdd + ReLU` | `679.0 ns` | `134.05 ns` | `2,352 B` |
 | `DirectMlGraphDelegate` Execute Fallback | `64x128 * 128x64` (`GEMM + Add + ReLU`) | `435.202 us` | `11.862 us` | `50,128 B` |
-| `MetalComputeEngine` `DispatchVectorAdd` | `mock runtime — measures managed dispatch overhead only, not GPU performance` (`4,096` floats) | `258.1 ns` | `4.06 ns` | `80 B` |
-| `MetalComputeEngine` `DispatchGemm` | `mock runtime — measures managed dispatch overhead only, not GPU performance` (`32x32`) | `852.9 ns` | `4.91 ns` | `80 B` |
 
-### Validate on a Mac
+---
 
-1. Run `dotnet test Glacier.Gpu.slnx -c Release` on an `osx-arm64` Apple Silicon host.
-2. Compile the built-in MSL shaders (`MetalKernelSources`) with `xcrun -sdk macosx metal` to confirm clean Air/metallib output.
-3. Replace the mock runtime rows above with real Apple Silicon (M6) hardware measurements.
+## 8. AMD XDNA 2 NPU Hardware Probe & XRT Buffer Object Telemetry (`XdnaNpuDriver`)
+
+Measured in `Release` x64 on **AMD Ryzen AI 9 HX 370 (AIE2P / XDNA 2)** across **Windows 11** (`xrt_coreutil.dll` XRT `2.21.0.8679`, driver `32.0.20102.4480` `aie2p`) and **EVO-X1 Fedora 45 Linux** (`libxrt_coreutil.so.2` XRT `2.28.0.9187` + direct `/dev/accel/accel0` `DRM_IOCTL_AMDXDNA_GET_INFO = 0xC0106447` ioctls on kernel `7.3.8-300.fc45.x86_64`):
+
+| Operation (`XdnaNpuDriver`) | Host & Runtime | Scope / Hardware Telemetry | Median Latency | Throughput / Notes |
+| :--- | :--- | :--- | ---: | :--- |
+| `TryQueryLinuxAccelDevice("/dev/accel/accel0")` | Fedora 45 (`amdxdna` `0.10`) | 5 `DRM_IOCTL_AMDXDNA_GET_INFO` queries (`AIE 1.1`, **`8x6` AIE2P tiles**, FW `1.1.2.64`) | **47.40 us** | Active clocks **`1267 / 1800 MHz`** MP-NPU / H-Clock (`396 / 792 MHz` idle) |
+| `XdnaNpuDriver.Probe(deviceIndex: 0)` | Win11 (`XRT 2.21.0.8679`) | `xrtVersion*` + `xrtDeviceOpen(0)` + `xrtDeviceClose` (50 iters) | **185.70 us** | `p95 = 363.50 us`; `IsDeviceAccessible = True` |
+| `XdnaNpuDriver.Probe(deviceIndex: 0)` | Fedora 45 (`XRT 2.28.0.9187`) | `xrtVersion*` + `xrtDeviceOpen(0)` + `/dev/accel/accel0` ioctls (50 iters) | **10.66 ms** | `p95 = 14.27 ms`; combines XRT + `XdnaLinuxAccelInfo` |
+| `BoAlloc` + `BoMap` + `BoFree` (`4 MiB`) | Win11 XRT `2.21` / Fedora 45 XRT `2.28` | `4,194,304 B` `XRT_BO_FLAGS_HOST_ONLY` lifecycle (25 cycles) | **167.50 us** / **634.20 us** | 64-bit `ulong` `xrtBufferFlags` (`1UL << 29`) |
+| `BoWrite` + `BoSync(ToDevice)` (`4 MiB`) | Win11 XRT `2.21` / Fedora 45 XRT `2.28` | Host-pinned BO write + DMA sync to device (40 cycles) | **162.50 us** / **123.80 us** | **25.81 GB/s** (Win11) / **33.88 GB/s** (Fedora 45) |
+| `BoSync(FromDevice)` + `BoRead` (`4 MiB`) | Win11 XRT `2.21` / Fedora 45 XRT `2.28` | DMA sync from device + host readback (40 cycles) | **163.50 us** / **124.80 us** | **25.65 GB/s** (Win11) / **33.61 GB/s** (Fedora 45) |
+
+*Operational constraint: `XRT_BO_FLAGS_HOST_ONLY` allocates host-mapped staging BOs without an active hardware context, whereas device-backed BO flags (`XRT_BO_FLAGS_CACHEABLE` / `XRT_BO_FLAGS_NONE`) require loading an `.xclbin` (`DeviceLoadXclbinFile`) and passing a valid kernel memory-group index first.*
