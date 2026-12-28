@@ -520,4 +520,194 @@ DONE:
     ret;
 }
 ";
+
+    /// <summary>
+    /// Single-stage cross-CTA coupled transform (<c>dst[i] = fma(src[(i + 1) % n], w[i], b[i])</c>)
+    /// used as the eager multi-launch baseline against <see cref="CooperativeChainedMegakernelPtx"/>.
+    /// </summary>
+    public const string CooperativeSingleStagePtx = @"
+.version 7.5
+.target sm_75
+.address_size 64
+
+.visible .entry cooperative_stage_step(
+    .param .u64 src_ptr,
+    .param .u64 dst_ptr,
+    .param .u64 w_ptr,
+    .param .u64 b_ptr,
+    .param .u32 n
+)
+{
+    .reg .pred %p_done, %p_wrap;
+    .reg .b32 %r_tid, %r_cta, %r_ntid, %r_nctas, %r_lane, %r_stride, %r_n, %r_next;
+    .reg .b64 %rd_src, %rd_dst, %rd_w, %rd_b, %rd_off, %rd_noff, %rd_p;
+    .reg .f32 %fx, %fw, %fb, %fy;
+
+    ld.param.u64 %rd_src, [src_ptr];
+    ld.param.u64 %rd_dst, [dst_ptr];
+    ld.param.u64 %rd_w, [w_ptr];
+    ld.param.u64 %rd_b, [b_ptr];
+    ld.param.u32 %r_n, [n];
+
+    mov.u32 %r_cta, %ctaid.x;
+    mov.u32 %r_ntid, %ntid.x;
+    mov.u32 %r_lane, %tid.x;
+    mov.u32 %r_nctas, %nctaid.x;
+    mad.lo.u32 %r_tid, %r_cta, %r_ntid, %r_lane;
+    mul.lo.u32 %r_stride, %r_nctas, %r_ntid;
+
+LOOP:
+    setp.ge.u32 %p_done, %r_tid, %r_n;
+    @%p_done bra DONE;
+
+    add.u32 %r_next, %r_tid, 1;
+    setp.ge.u32 %p_wrap, %r_next, %r_n;
+    @%p_wrap mov.u32 %r_next, 0;
+
+    cvt.u64.u32 %rd_off, %r_tid;
+    shl.b64 %rd_off, %rd_off, 2;
+    cvt.u64.u32 %rd_noff, %r_next;
+    shl.b64 %rd_noff, %rd_noff, 2;
+
+    add.u64 %rd_p, %rd_src, %rd_noff;
+    ld.global.cg.f32 %fx, [%rd_p];
+    add.u64 %rd_p, %rd_w, %rd_off;
+    ld.global.cg.f32 %fw, [%rd_p];
+    add.u64 %rd_p, %rd_b, %rd_off;
+    ld.global.cg.f32 %fb, [%rd_p];
+    fma.rn.f32 %fy, %fx, %fw, %fb;
+    add.u64 %rd_p, %rd_dst, %rd_off;
+    st.global.f32 [%rd_p], %fy;
+
+    add.u32 %r_tid, %r_tid, %r_stride;
+    bra LOOP;
+
+DONE:
+    ret;
+}
+";
+
+    /// <summary>
+    /// Multi-stage cooperative persistent megakernel launched via <c>cuLaunchCooperativeKernel</c>.
+    /// Executes <c>n_layers</c> cross-CTA coupled stages (<c>dst[i] = fma(src[(i + 1) % n], w[l,i], b[l,i])</c>)
+    /// inside ONE single grid launch using GPU-scope acquire/release generation barriers between stages.
+    /// Ping-pongs between <c>buf_a</c> and <c>buf_b</c> (final output in <c>buf_a</c> if <c>n_layers</c> is even,
+    /// <c>buf_b</c> if odd). Must be launched with resident grid size &lt;= <c>smCount * maxBlocksPerSm</c>.
+    /// </summary>
+    public const string CooperativeChainedMegakernelPtx = @"
+.version 7.5
+.target sm_75
+.address_size 64
+
+.visible .entry cooperative_chained_megakernel(
+    .param .u64 buf_a,
+    .param .u64 buf_b,
+    .param .u64 weights_ptr,
+    .param .u64 biases_ptr,
+    .param .u64 barrier_ptr,
+    .param .u32 n,
+    .param .u32 n_layers
+)
+{
+    .reg .pred %p_layer, %p_odd, %p_done, %p_wrap, %p_t0, %p_last, %p_spin;
+    .reg .b32 %r_tid, %r_base, %r_cta, %r_ntid, %r_lane, %r_stride, %r_n, %r_layers, %r_l, %r_next, %r_nctas;
+    .reg .b32 %r_gen, %r_old, %r_cur, %r_next_gen;
+    .reg .b64 %rd_a, %rd_b, %rd_src, %rd_dst, %rd_w, %rd_bvec, %rd_bar, %rd_bar_gen;
+    .reg .b64 %rd_layer_bytes, %rd_loff, %rd_off, %rd_noff, %rd_p;
+    .reg .f32 %fx, %fw, %fb, %fy;
+
+    ld.param.u64 %rd_a, [buf_a];
+    ld.param.u64 %rd_b, [buf_b];
+    ld.param.u64 %rd_w, [weights_ptr];
+    ld.param.u64 %rd_bvec, [biases_ptr];
+    ld.param.u64 %rd_bar, [barrier_ptr];
+    ld.param.u32 %r_n, [n];
+    ld.param.u32 %r_layers, [n_layers];
+
+    add.u64 %rd_bar_gen, %rd_bar, 4;
+    mov.u32 %r_cta, %ctaid.x;
+    mov.u32 %r_ntid, %ntid.x;
+    mov.u32 %r_lane, %tid.x;
+    mov.u32 %r_nctas, %nctaid.x;
+    mad.lo.u32 %r_base, %r_cta, %r_ntid, %r_lane;
+    mul.lo.u32 %r_stride, %r_nctas, %r_ntid;
+
+    cvt.u64.u32 %rd_layer_bytes, %r_n;
+    shl.b64 %rd_layer_bytes, %rd_layer_bytes, 2;
+
+    mov.u32 %r_l, 0;
+
+LAYER_LOOP:
+    setp.ge.u32 %p_layer, %r_l, %r_layers;
+    @%p_layer bra EXIT;
+
+    and.b32 %r_old, %r_l, 1;
+    setp.ne.u32 %p_odd, %r_old, 0;
+    selp.u64 %rd_src, %rd_b, %rd_a, %p_odd;
+    selp.u64 %rd_dst, %rd_a, %rd_b, %p_odd;
+
+    cvt.u64.u32 %rd_loff, %r_l;
+    mul.lo.u64 %rd_loff, %rd_loff, %rd_layer_bytes;
+
+    mov.u32 %r_tid, %r_base;
+
+ELEM_LOOP:
+    setp.ge.u32 %p_done, %r_tid, %r_n;
+    @%p_done bra BARRIER;
+
+    add.u32 %r_next, %r_tid, 1;
+    setp.ge.u32 %p_wrap, %r_next, %r_n;
+    @%p_wrap mov.u32 %r_next, 0;
+
+    cvt.u64.u32 %rd_off, %r_tid;
+    shl.b64 %rd_off, %rd_off, 2;
+    cvt.u64.u32 %rd_noff, %r_next;
+    shl.b64 %rd_noff, %rd_noff, 2;
+
+    add.u64 %rd_p, %rd_src, %rd_noff;
+    ld.global.cg.f32 %fx, [%rd_p];
+    add.u64 %rd_p, %rd_w, %rd_loff;
+    add.u64 %rd_p, %rd_p, %rd_off;
+    ld.global.cg.f32 %fw, [%rd_p];
+    add.u64 %rd_p, %rd_bvec, %rd_loff;
+    add.u64 %rd_p, %rd_p, %rd_off;
+    ld.global.cg.f32 %fb, [%rd_p];
+
+    fma.rn.f32 %fy, %fx, %fw, %fb;
+    add.u64 %rd_p, %rd_dst, %rd_off;
+    st.global.f32 [%rd_p], %fy;
+
+    add.u32 %r_tid, %r_tid, %r_stride;
+    bra ELEM_LOOP;
+
+BARRIER:
+    bar.sync 0;
+    setp.eq.u32 %p_t0, %r_lane, 0;
+    @!%p_t0 bra AFTER_BAR;
+
+    ld.acquire.gpu.global.u32 %r_gen, [%rd_bar_gen];
+    atom.acq_rel.gpu.global.add.u32 %r_old, [%rd_bar], 1;
+    add.u32 %r_old, %r_old, 1;
+    setp.eq.u32 %p_last, %r_old, %r_nctas;
+    @!%p_last bra SPIN_BAR;
+
+    st.relaxed.gpu.global.u32 [%rd_bar], 0;
+    add.u32 %r_next_gen, %r_gen, 1;
+    st.release.gpu.global.u32 [%rd_bar_gen], %r_next_gen;
+    bra AFTER_BAR;
+
+SPIN_BAR:
+    ld.acquire.gpu.global.u32 %r_cur, [%rd_bar_gen];
+    setp.eq.u32 %p_spin, %r_cur, %r_gen;
+    @%p_spin bra SPIN_BAR;
+
+AFTER_BAR:
+    bar.sync 0;
+    add.u32 %r_l, %r_l, 1;
+    bra LAYER_LOOP;
+
+EXIT:
+    ret;
+}
+";
 }
