@@ -19,9 +19,13 @@ public sealed unsafe class NvidiaSassEngine : IGpuEngine
     private IntPtr _modAdd;
     private IntPtr _modFma;
     private IntPtr _modWorker;
+    private IntPtr _modCoopStage;
+    private IntPtr _modCoopMega;
     private IntPtr _fnVectorAdd;
     private IntPtr _fnVectorFma;
     private IntPtr _fnWorker;
+    private IntPtr _fnCoopStage;
+    private IntPtr _fnCoopMega;
     private IntPtr _workerStream;
     private PersistentRingBuffer? _ringBuffer;
     private IntPtr _hostTaskPtr;
@@ -35,6 +39,306 @@ public sealed unsafe class NvidiaSassEngine : IGpuEngine
     public bool IsInitialized => _initialized && !_disposed;
     public PersistentRingBuffer? RingBuffer => _ringBuffer;
     public IntPtr ContextHandle => _ctx;
+    public int DeviceOrdinal => _device;
+
+    /// <summary>
+    /// Queries hardware L2 cache size, persisting L2 limit, max access-policy window, and cooperative-launch support.
+    /// </summary>
+    public CudaL2CacheInfo GetL2CacheInfo()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return CuDriver.GetL2CacheInfo(_device);
+    }
+
+    /// <summary>
+    /// Configures a hardware-clamped persisting L2 access-policy window on <paramref name="stream"/>.
+    /// Strictly enforces <c>windowBytes * hitRatio &lt;= MaxPersistingL2Bytes</c>.
+    /// </summary>
+    public L2PersistingWindowSpec ConfigureL2PersistingWindow(
+        IntPtr stream,
+        IntPtr basePtr,
+        long requestedBytes,
+        float requestedHitRatio = 1.0f,
+        L2ClampMode clampMode = L2ClampMode.ScaleHitRatio,
+        int missProp = CuDriver.CU_ACCESS_PROPERTY_STREAMING)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        CuDriver.CtxSetCurrent(_ctx);
+        return CuDriver.ConfigureL2PersistingWindow(stream, basePtr, requestedBytes, _device, requestedHitRatio, clampMode, missProp);
+    }
+
+    /// <summary>
+    /// Clears any persisting L2 access-policy window on <paramref name="stream"/> and optionally resets the context limit to 0.
+    /// </summary>
+    public void ResetL2PersistingWindow(IntPtr stream, bool resetContextLimit = true)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        CuDriver.CtxSetCurrent(_ctx);
+        CuDriver.ResetL2PersistingWindow(stream, resetContextLimit);
+    }
+
+    /// <summary>
+    /// Validates occupancy limits and launches a cooperative persistent megakernel on <paramref name="stream"/>.
+    /// </summary>
+    public CooperativeGridPlan LaunchCooperativeKernel(
+        IntPtr kernelFunc,
+        uint gridDimX, uint gridDimY, uint gridDimZ,
+        uint blockDimX, uint blockDimY, uint blockDimZ,
+        uint dynamicSharedMemBytes,
+        IntPtr stream,
+        IntPtr kernelParams)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        CuDriver.CtxSetCurrent(_ctx);
+        return CudaCooperativeKernel.Launch(
+            _device, kernelFunc,
+            gridDimX, gridDimY, gridDimZ,
+            blockDimX, blockDimY, blockDimZ,
+            dynamicSharedMemBytes, stream, kernelParams);
+    }
+
+    /// <summary>
+    /// Compiles and benchmarks the multi-stage cooperative persistent megakernel with hardware-clamped
+    /// L2 persistence against separate eager <c>cuLaunchKernel</c> calls, verifying exact numerical parity.
+    /// </summary>
+    public (double coopUs, double eagerUs, double maxAbsErr, double cosSim, bool hasNonFinite, L2PersistingWindowSpec appliedL2)
+        MeasureCooperativeMegakernelParity(int elementCount = 65_536, int layerCount = 8, int iterations = 200)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (elementCount <= 0) throw new ArgumentOutOfRangeException(nameof(elementCount));
+        if (layerCount <= 0) throw new ArgumentOutOfRangeException(nameof(layerCount));
+        if (iterations <= 0) throw new ArgumentOutOfRangeException(nameof(iterations));
+
+        CuDriver.CtxSetCurrent(_ctx);
+        EnsureCooperativeKernelsLoaded();
+
+        int n = elementCount;
+        int nLayers = layerCount;
+        nuint vecBytes = (nuint)((long)n * sizeof(float));
+        nuint weightBytes = (nuint)((long)nLayers * n * sizeof(float));
+
+        float[] x0 = new float[n];
+        float[] weights = new float[nLayers * n];
+        float[] biases = new float[nLayers * n];
+        for (int i = 0; i < n; i++)
+        {
+            x0[i] = ((i % 251) - 125) * 0.01f;
+        }
+        for (int l = 0; l < nLayers; l++)
+        {
+            for (int i = 0; i < n; i++)
+            {
+                int idx = l * n + i;
+                weights[idx] = 0.85f + 0.15f * MathF.Sin(idx * 0.013f);
+                biases[idx] = 0.05f * MathF.Cos(idx * 0.017f);
+            }
+        }
+
+        // Exact CPU FP32 reference (cross-CTA coupled neighbor shift every layer).
+        float[] srcRef = (float[])x0.Clone();
+        float[] dstRef = new float[n];
+        for (int l = 0; l < nLayers; l++)
+        {
+            int lOff = l * n;
+            for (int i = 0; i < n; i++)
+            {
+                int next = i + 1;
+                if (next >= n) next = 0;
+                dstRef[i] = MathF.FusedMultiplyAdd(srcRef[next], weights[lOff + i], biases[lOff + i]);
+            }
+            (srcRef, dstRef) = (dstRef, srcRef);
+        }
+
+        IntPtr dA = IntPtr.Zero;
+        IntPtr dB = IntPtr.Zero;
+        IntPtr dW = IntPtr.Zero;
+        IntPtr dBias = IntPtr.Zero;
+        IntPtr dBar = IntPtr.Zero;
+        IntPtr stream = IntPtr.Zero;
+        bool l2Configured = false;
+
+        try
+        {
+            CuDriver.Check(CuDriver.MemAlloc(out dA, vecBytes), "cuMemAlloc(dA)");
+            CuDriver.Check(CuDriver.MemAlloc(out dB, vecBytes), "cuMemAlloc(dB)");
+            CuDriver.Check(CuDriver.MemAlloc(out dW, weightBytes), "cuMemAlloc(dW)");
+            CuDriver.Check(CuDriver.MemAlloc(out dBias, weightBytes), "cuMemAlloc(dBias)");
+            CuDriver.Check(CuDriver.MemAlloc(out dBar, 8), "cuMemAlloc(dBar)");
+            CuDriver.Check(CuDriver.StreamCreate(out stream, CuDriver.CU_STREAM_NON_BLOCKING), "cuStreamCreate");
+
+            fixed (float* pX = x0, pW = weights, pBias = biases)
+            {
+                CuDriver.Check(CuDriver.MemcpyHtoD(dA, (IntPtr)pX, vecBytes), "cuMemcpyHtoD(x0)");
+                CuDriver.Check(CuDriver.MemcpyHtoD(dW, (IntPtr)pW, weightBytes), "cuMemcpyHtoD(weights)");
+                CuDriver.Check(CuDriver.MemcpyHtoD(dBias, (IntPtr)pBias, weightBytes), "cuMemcpyHtoD(biases)");
+            }
+            CuDriver.Check(CuDriver.MemsetD8(dBar, 0, 8), "cuMemsetD8(dBar)");
+
+            L2PersistingWindowSpec l2Spec = CuDriver.ConfigureL2PersistingWindow(
+                stream, dW, (long)weightBytes, _device, requestedHitRatio: 1.0f, clampMode: L2ClampMode.ScaleHitRatio);
+            l2Configured = true;
+
+            CooperativeGridPlan plan = CudaCooperativeKernel.CreateMaxResidentPlan(_device, _fnCoopMega, 256, 0);
+
+            IntPtr bufA = dA;
+            IntPtr bufB = dB;
+            IntPtr wPtr = dW;
+            IntPtr bPtr = dBias;
+            IntPtr barPtr = dBar;
+            uint uN = (uint)n;
+            uint uLayers = (uint)nLayers;
+            void** megaParams = stackalloc void*[7];
+            megaParams[0] = &bufA;
+            megaParams[1] = &bufB;
+            megaParams[2] = &wPtr;
+            megaParams[3] = &bPtr;
+            megaParams[4] = &barPtr;
+            megaParams[5] = &uN;
+            megaParams[6] = &uLayers;
+
+            // 1. Parity verification for single cooperative megakernel launch.
+            CuDriver.Check(CuDriver.LaunchCooperativeKernel(
+                _fnCoopMega, plan.GridDimX, 1, 1, plan.BlockDimX, 1, 1, 0, stream, (IntPtr)megaParams),
+                "cuLaunchCooperativeKernel(parity)");
+            CuDriver.Check(CuDriver.StreamSynchronize(stream), "cuStreamSynchronize(parity)");
+
+            IntPtr resultDev = (nLayers & 1) == 0 ? dA : dB;
+            float[] got = new float[n];
+            fixed (float* pGot = got)
+            {
+                CuDriver.Check(CuDriver.MemcpyDtoH((IntPtr)pGot, resultDev, vecBytes), "cuMemcpyDtoH(got)");
+            }
+
+            bool hasNonFinite = false;
+            double maxAbs = 0.0;
+            double dot = 0.0;
+            double nr = 0.0;
+            double ng = 0.0;
+            for (int i = 0; i < n; i++)
+            {
+                if (!float.IsFinite(got[i]) || !float.IsFinite(srcRef[i]))
+                {
+                    hasNonFinite = true;
+                    continue;
+                }
+                double diff = Math.Abs((double)got[i] - srcRef[i]);
+                if (diff > maxAbs) maxAbs = diff;
+                dot += (double)srcRef[i] * got[i];
+                nr += (double)srcRef[i] * srcRef[i];
+                ng += (double)got[i] * got[i];
+            }
+            double cosSim = (nr > 0.0 && ng > 0.0) ? dot / Math.Sqrt(nr * ng) : 0.0;
+
+            // 2. Timed GPU comparison: cooperative megakernel vs n_layers eager cuLaunchKernel calls.
+            CuDriver.Check(CuDriver.EventCreate(out IntPtr evStart, CuDriver.CU_EVENT_DEFAULT), "cuEventCreate(start)");
+            CuDriver.Check(CuDriver.EventCreate(out IntPtr evEnd, CuDriver.CU_EVENT_DEFAULT), "cuEventCreate(end)");
+            try
+            {
+                // Warmup cooperative kernel.
+                for (int i = 0; i < 10; i++)
+                {
+                    CuDriver.Check(CuDriver.LaunchCooperativeKernel(
+                        _fnCoopMega, plan.GridDimX, 1, 1, plan.BlockDimX, 1, 1, 0, stream, (IntPtr)megaParams),
+                        "cuLaunchCooperativeKernel(warmup)");
+                }
+                CuDriver.Check(CuDriver.StreamSynchronize(stream), "cuStreamSynchronize(coop warmup)");
+
+                CuDriver.Check(CuDriver.EventRecord(evStart, stream), "cuEventRecord(start)");
+                for (int i = 0; i < iterations; i++)
+                {
+                    CuDriver.Check(CuDriver.LaunchCooperativeKernel(
+                        _fnCoopMega, plan.GridDimX, 1, 1, plan.BlockDimX, 1, 1, 0, stream, (IntPtr)megaParams),
+                        "cuLaunchCooperativeKernel(bench)");
+                }
+                CuDriver.Check(CuDriver.EventRecord(evEnd, stream), "cuEventRecord(end)");
+                CuDriver.Check(CuDriver.EventSynchronize(evEnd), "cuEventSynchronize(coop)");
+                CuDriver.Check(CuDriver.EventElapsedTime(out float coopMs, evStart, evEnd), "cuEventElapsedTime(coop)");
+
+                uint eagerGrid = (uint)Math.Min(Math.Max(1, (n + 255) / 256), plan.MaxResidentBlocks);
+                void** stageParams = stackalloc void*[5];
+
+                // Warmup eager sequence.
+                for (int l = 0; l < nLayers; l++)
+                {
+                    IntPtr sPtr = (l & 1) == 0 ? dA : dB;
+                    IntPtr tPtr = (l & 1) == 0 ? dB : dA;
+                    IntPtr wl = dW + (nint)((long)l * n * sizeof(float));
+                    IntPtr bl = dBias + (nint)((long)l * n * sizeof(float));
+                    stageParams[0] = &sPtr;
+                    stageParams[1] = &tPtr;
+                    stageParams[2] = &wl;
+                    stageParams[3] = &bl;
+                    stageParams[4] = &uN;
+                    CuDriver.Check(CuDriver.LaunchKernel(_fnCoopStage, eagerGrid, 1, 1, 256, 1, 1, 0, stream, (IntPtr)stageParams, IntPtr.Zero), "cuLaunchKernel(eager warmup)");
+                }
+                CuDriver.Check(CuDriver.StreamSynchronize(stream), "cuStreamSynchronize(eager warmup)");
+
+                CuDriver.Check(CuDriver.EventRecord(evStart, stream), "cuEventRecord(eager start)");
+                for (int i = 0; i < iterations; i++)
+                {
+                    for (int l = 0; l < nLayers; l++)
+                    {
+                        IntPtr sPtr = (l & 1) == 0 ? dA : dB;
+                        IntPtr tPtr = (l & 1) == 0 ? dB : dA;
+                        IntPtr wl = dW + (nint)((long)l * n * sizeof(float));
+                        IntPtr bl = dBias + (nint)((long)l * n * sizeof(float));
+                        stageParams[0] = &sPtr;
+                        stageParams[1] = &tPtr;
+                        stageParams[2] = &wl;
+                        stageParams[3] = &bl;
+                        stageParams[4] = &uN;
+                        CuDriver.Check(
+                            CuDriver.LaunchKernel(_fnCoopStage, eagerGrid, 1, 1, 256, 1, 1, 0, stream, (IntPtr)stageParams, IntPtr.Zero),
+                            "cuLaunchKernel(eager bench)");
+                    }
+                }
+                CuDriver.Check(CuDriver.EventRecord(evEnd, stream), "cuEventRecord(eager end)");
+                CuDriver.Check(CuDriver.EventSynchronize(evEnd), "cuEventSynchronize(eager)");
+                CuDriver.Check(CuDriver.EventElapsedTime(out float eagerMs, evStart, evEnd), "cuEventElapsedTime(eager)");
+
+                double coopUs = (coopMs * 1000.0) / iterations;
+                double eagerUs = (eagerMs * 1000.0) / iterations;
+                return (coopUs, eagerUs, maxAbs, cosSim, hasNonFinite, l2Spec);
+            }
+            finally
+            {
+                CuDriver.EventDestroy(evEnd);
+                CuDriver.EventDestroy(evStart);
+            }
+        }
+        finally
+        {
+            if (stream != IntPtr.Zero)
+            {
+                if (l2Configured)
+                {
+                    CuDriver.ResetL2PersistingWindow(stream, resetContextLimit: true);
+                }
+                CuDriver.StreamDestroy(stream);
+            }
+            if (dBar != IntPtr.Zero) CuDriver.MemFree(dBar);
+            if (dBias != IntPtr.Zero) CuDriver.MemFree(dBias);
+            if (dW != IntPtr.Zero) CuDriver.MemFree(dW);
+            if (dB != IntPtr.Zero) CuDriver.MemFree(dB);
+            if (dA != IntPtr.Zero) CuDriver.MemFree(dA);
+        }
+    }
+
+    private void EnsureCooperativeKernelsLoaded()
+    {
+        if (_fnCoopMega != IntPtr.Zero && _fnCoopStage != IntPtr.Zero)
+            return;
+
+        string arch = _deviceInfo?.Architecture ?? CuDriver.GetComputeCapability(_device);
+        byte[] cubinStage = KernelCache.GetOrCompile(arch, "CooperativeSingleStage_v1", KernelSources.CooperativeSingleStagePtx);
+        byte[] cubinMega = KernelCache.GetOrCompile(arch, "CooperativeChainedMegakernel_v2", KernelSources.CooperativeChainedMegakernelPtx);
+
+        CuDriver.Check(CuDriver.ModuleLoadData(out _modCoopStage, cubinStage), "cuModuleLoadData(CooperativeSingleStage)");
+        CuDriver.Check(CuDriver.ModuleGetFunction(out _fnCoopStage, _modCoopStage, "cooperative_stage_step"), "cuModuleGetFunction(cooperative_stage_step)");
+
+        CuDriver.Check(CuDriver.ModuleLoadData(out _modCoopMega, cubinMega), "cuModuleLoadData(CooperativeChainedMegakernel)");
+        CuDriver.Check(CuDriver.ModuleGetFunction(out _fnCoopMega, _modCoopMega, "cooperative_chained_megakernel"), "cuModuleGetFunction(cooperative_chained_megakernel)");
+    }
 
     public void Initialize()
     {
@@ -457,6 +761,18 @@ public sealed unsafe class NvidiaSassEngine : IGpuEngine
                     CuDriver.MemFreeHost(_hostTaskPtr);
                     _hostTaskPtr = IntPtr.Zero;
                     _devTaskPtr = IntPtr.Zero;
+                }
+                if (_modCoopMega != IntPtr.Zero)
+                {
+                    CuDriver.ModuleUnload(_modCoopMega);
+                    _modCoopMega = IntPtr.Zero;
+                    _fnCoopMega = IntPtr.Zero;
+                }
+                if (_modCoopStage != IntPtr.Zero)
+                {
+                    CuDriver.ModuleUnload(_modCoopStage);
+                    _modCoopStage = IntPtr.Zero;
+                    _fnCoopStage = IntPtr.Zero;
                 }
                 CuDriver.CtxDestroy(_ctx);
                 _ctx = IntPtr.Zero;
